@@ -14,7 +14,9 @@ curl localhost:3002/health   # projector-service (query side)
 curl localhost:3003/health   # inventory-service
 curl localhost:3004/health   # payment-service (mock provider)
 curl localhost:3005/health   # notification-service (emails through BullMQ to Mailpit)
+curl localhost:3006/health   # ops-api (inspect, replay and discard dead letters)
 ./api-tests/order-flow.sh    # place orders, follow them to their end, find their emails in Mailpit
+./api-tests/ops-flow.sh      # park a dead letter, replay it to the limit of 5, discard it, read the audit log
 pnpm infra:down   # stop everything
 ```
 
@@ -31,7 +33,19 @@ Order requests choose how the mock payment provider behaves with `simulate`: `su
 
 `POST :3001/orders/:id/cancel` (optional body `{"reason": "..."}`) cancels an order in `Placed`, `StockReserved` or `Paid`: it shows `Cancelling` while the reply it was waiting for lands and the compensations run one at a time (refund, then release, including committed stock), then `Cancelled`. A confirmed or otherwise finished order answers `409`; if the order keeps changing under the request, it answers `503` with `Retry-After` and records nothing.
 
-Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`job.retry('failed', { resetAttemptsMade: true })`, for now by hand; ops-api will offer it) to deliver the email.
+Dead letters: ops-api (3006, no database) is the operator's one API for the RabbitMQ `*.dlq` queues and the failed BullMQ jobs. Every change needs the operator in `X-Operator-Id` and is recorded in the `ops.audit` stream.
+
+```bash
+curl localhost:3006/dead-letters                                   # id, routing key, attempts, reason, payload (?queue=<dlq or job queue>)
+curl -X POST -H 'X-Operator-Id: ada' localhost:3006/dead-letters/inventory.commands.dlq/<id>/replay   # back to its original queue
+curl -X POST -H 'X-Operator-Id: ada' localhost:3006/dead-letters/replay                                # replay all (?queue=...)
+curl -X DELETE -H 'X-Operator-Id: ada' localhost:3006/dead-letters/<queue>/<id>                        # discard
+curl localhost:3006/stats; curl localhost:3006/audit
+```
+
+A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes.
+
+Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`POST localhost:3006/dead-letters/send-email/<job id>/replay`, see below) to deliver the email.
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 

@@ -5,6 +5,8 @@ import { withTransaction } from '@dop/db';
 import type { OutboxRecord, Publisher } from '@dop/outbox';
 import amqp, { type Channel, type ConfirmChannel, type ConsumeMessage } from 'amqplib';
 
+export type { ConfirmChannel, GetMessage } from 'amqplib';
+
 // ---------------------------------------------------------------- topology
 
 export interface QueueSpec {
@@ -267,7 +269,8 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
 
   async function reroute(msg: ConsumeMessage, attempt: number, err: unknown) {
     const failures = attempt + 1;
-    const headers = { ...msg.properties.headers, 'x-attempt': failures };
+    // The routing key of the first delivery, kept through every retry: a retry copy is sent by queue name, which would hide it.
+    const headers = { ...msg.properties.headers, 'x-attempt': failures, 'x-routing-key': msg.properties.headers?.['x-routing-key'] ?? msg.fields.routingKey };
     const base = { persistent: true, contentType: 'application/json', messageId: msg.properties.messageId, headers };
     if (failures <= retryDelaysMs.length && !(err instanceof NonRetryableError)) {
       await publishConfirmed(ch, '', retryQueueName(queue, failures), msg.content, base);

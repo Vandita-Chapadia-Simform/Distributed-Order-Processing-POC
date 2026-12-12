@@ -122,6 +122,37 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  apps/ops-api:
+    dependencies:
+      '@dop/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@dop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@dop/messaging':
+        specifier: workspace:*
+        version: link:../../packages/messaging
+      bullmq:
+        specifier: ^6.7.14
+        version: 6.7.14(ioredis@6.1.1)(pg@8.23.1)
+      fastify:
+        specifier: ^5.12.9
+        version: 5.12.9
+      ioredis:
+        specifier: ^6.1.1
+        version: 6.1.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@dop/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   apps/order-service:
     dependencies:
       '@dop/config':
