@@ -73,6 +73,20 @@ cmd "$QUERY_URL" GET "/orders/$slow/timeline" --name "late payment was recorded 
   --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentTimedOut","StockReleased","OrderExpired","LatePaymentIgnored","PaymentRefunded"]'
 cmd "$QUERY_URL" GET "/orders/$slow" --name "the expired order is still Expired after the refund" --status 200 --jq '.status == "Expired"'
 
+# Cancel: a confirmed order cannot be cancelled, and an unknown one is not found.
+cmd "$ORDER_URL" POST "/orders/$id/cancel" --name "a confirmed order cannot be cancelled" --status 409 --jq '.error == "order_not_cancellable"'
+cmd "$ORDER_URL" POST "/orders/00000000-0000-4000-8000-000000000000/cancel" --name "cancelling an unknown order is 404" --status 404
+cmd "$ORDER_URL" POST "/orders/not-a-uuid/cancel" --name "cancelling a bad order id is 400" --status 400
+
+# Cancel an order whose payment never answers: it waits for that reply, the deadline ends the wait, the stock is released.
+held=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-cancel" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"hang"}' | jq -r '.orderId // empty')
+if [ -n "$held" ] && wait_status "$held" StockReserved; then echo "PASS  order awaiting its payment is StockReserved"; else echo "FAIL  order $held never reached StockReserved"; fail=1; fi
+cmd "$ORDER_URL" POST "/orders/$held/cancel" -H "X-Customer-Id: flow-customer" -d '{"reason":"changed my mind"}' --name "an order awaiting its payment can be cancelled" --status 202
+if wait_status "$held" Cancelled 240; then echo "PASS  cancelled order released its stock and is Cancelled"; else echo "FAIL  cancelled order $held never reached Cancelled"; fail=1; fi
+cmd "$QUERY_URL" GET "/orders/$held/timeline" --name "timeline records who cancelled, the deadline, the release and the end" --status 200 \
+  --jq '[.entries[].type] == ["OrderPlaced","StockReserved","CancellationRequested","PaymentTimedOut","StockReleased","OrderCancelled"] and .entries[2].actor.id == "flow-customer" and .entries[2].payload.reason == "changed my mind"'
+cmd "$ORDER_URL" POST "/orders/$held/cancel" --name "a cancelled order cannot be cancelled again" --status 409
+
 # Out of stock: the zero-stock SKU is rejected.
 soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')
 if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of-stock order is Rejected"; else echo "FAIL  sold-out order $soldout was not Rejected"; fail=1; fi

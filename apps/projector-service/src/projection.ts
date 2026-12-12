@@ -11,6 +11,11 @@ import { withTransaction, type Pool } from '@dop/db';
 import { consume, ensureGroup, HaltConsumer } from '@dop/streams';
 import type { Redis } from 'ioredis';
 
+/** Move the summary to `to` only if it is in `from`; any other status stays, and the version always advances. */
+function moveFrom(summary: OrderSummary, from: OrderSummary['status'], to: OrderSummary['status'], event: EventEnvelope): OrderSummary {
+  return { ...summary, status: summary.status === from ? to : summary.status, version: event.version };
+}
+
 /** Fold one event into the order summary. Pure. */
 export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): OrderSummary | null {
   switch (event.type) {
@@ -27,23 +32,29 @@ export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): 
         version: event.version,
       };
     }
+    // A status only moves from the one it expects: a cancelling order keeps Cancelling while the replies it
+    // was waiting for are recorded, and a late payment never changes an order that stopped waiting.
     case 'StockReserved':
-      return summary && { ...summary, status: 'StockReserved', version: event.version };
+      return summary && moveFrom(summary, 'Placed', 'StockReserved', event);
     case 'OrderRejected':
-      return summary && { ...summary, status: 'Rejected', version: event.version };
+      return summary && moveFrom(summary, 'Placed', 'Rejected', event);
     case 'PaymentSucceeded':
-      return summary && { ...summary, status: 'Paid', version: event.version };
+      return summary && moveFrom(summary, 'StockReserved', 'Paid', event);
     case 'OrderConfirmed':
-      return summary && { ...summary, status: 'Confirmed', version: event.version };
+      return summary && moveFrom(summary, 'Paid', 'Confirmed', event);
     case 'PaymentFailed':
-      return summary && { ...summary, status: 'ReleasingStock', version: event.version };
-    // Releasing after a decline ends the order as failed; releasing after a timeout waits for OrderExpired.
+      return summary && moveFrom(summary, 'StockReserved', 'ReleasingStock', event);
+    // Releasing after a decline ends the order as failed; after a timeout or a cancel, a later event ends it.
     case 'StockReleased':
-      return summary && { ...summary, status: summary.status === 'ReleasingStock' ? 'PaymentFailed' : summary.status, version: event.version };
+      return summary && moveFrom(summary, 'ReleasingStock', 'PaymentFailed', event);
     case 'PaymentTimedOut':
-      return summary && { ...summary, status: 'Expiring', version: event.version };
+      return summary && moveFrom(summary, 'StockReserved', 'Expiring', event);
     case 'OrderExpired':
       return summary && { ...summary, status: 'Expired', version: event.version };
+    case 'CancellationRequested':
+      return summary && { ...summary, status: 'Cancelling', version: event.version };
+    case 'OrderCancelled':
+      return summary && { ...summary, status: 'Cancelled', version: event.version };
     default:
       // Not a fact this read model cares about yet: keep it, but advance the version.
       return summary ? { ...summary, version: event.version } : summary;

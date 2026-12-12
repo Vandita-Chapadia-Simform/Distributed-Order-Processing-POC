@@ -1,5 +1,5 @@
 import type { SimulationMode } from '@dop/contracts';
-import { evolve, refundPending, type OrderEvent, type OrderState } from './order';
+import { awaitedBeforeCancel, compensationDue, evolve, refundPending, refundTarget, type OrderEvent, type OrderState } from './order';
 
 /** Commands the saga sends to other services. */
 export interface ReserveStockCommand {
@@ -42,6 +42,28 @@ function refundCommand(state: OrderState): RefundPaymentCommand | null {
   return refundPending(state) ? { type: 'RefundPayment', paymentId: state.latePaymentId!, amount: state.totalCents } : null;
 }
 
+/** The command a Cancelling order waits on: the one from before the cancel, then the next compensation. */
+function cancellingCommand(state: OrderState): OrderSagaCommand | null {
+  switch (awaitedBeforeCancel(state)) {
+    case 'ReserveStock':
+      return { type: 'ReserveStock', lines: state.lines.map(({ sku, qty }) => ({ sku, qty })) };
+    case 'ChargePayment':
+      return { type: 'ChargePayment', amount: state.totalCents, simulate: state.simulate };
+    case 'CommitStock':
+      return { type: 'CommitStock', reservationId: reservationOf(state) };
+    case null:
+      break;
+  }
+  switch (compensationDue(state)) {
+    case 'RefundPayment':
+      return { type: 'RefundPayment', paymentId: refundTarget(state)!, amount: state.totalCents };
+    case 'ReleaseStock':
+      return { type: 'ReleaseStock', reservationId: reservationOf(state) };
+    case null:
+      return null;
+  }
+}
+
 /** The one Command an order in this state waits on, with its data; null when it waits on nothing. */
 function commandFor(state: OrderState | null): OrderSagaCommand | null {
   switch (state?.status) {
@@ -58,7 +80,10 @@ function commandFor(state: OrderState | null): OrderSagaCommand | null {
       if (!state.stockReleased) return { type: 'ReleaseStock', reservationId: reservationOf(state) };
       return refundCommand(state);
     case 'Expired':
+    case 'Cancelled':
       return refundCommand(state);
+    case 'Cancelling':
+      return cancellingCommand(state);
     default:
       return null;
   }

@@ -25,14 +25,21 @@ export async function lockReservation(client: PoolClient, reservationId: string,
   return reservation;
 }
 
+/** How a reservation's quantities change stock: -1 takes them out, +1 puts them back. */
+export interface StockMove {
+  /** -1 when the stock leaves for good (a commit), +1 when committed stock is returned. */
+  onHand: -1 | 0 | 1;
+  reserved: -1 | 0;
+}
+
 /**
- * Take each line's quantity out of `reserved`, and also out of `onHand` when it leaves for good (a commit). Rows are locked in
- * SKU order, as reserving does, so concurrent reservations, commits and releases cannot deadlock.
+ * Move each line's quantity as `move` says. Rows are locked in SKU order, as reserving does, so
+ * concurrent reservations, commits and releases cannot deadlock.
  */
 export async function moveStock(
   client: PoolClient,
   lines: { sku: string; qty: number }[],
-  { onHand, reserved }: { onHand: 0 | -1; reserved: -1 },
+  { onHand, reserved }: StockMove,
 ): Promise<void> {
   const ordered = [...lines].sort((a, b) => (a.sku < b.sku ? -1 : 1));
   await client.query('SELECT 1 FROM stock WHERE sku = ANY($1) ORDER BY sku FOR UPDATE', [ordered.map((l) => l.sku)]);

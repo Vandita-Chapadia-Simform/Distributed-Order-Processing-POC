@@ -29,7 +29,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 ### inventory-service
 - **Responsibility:** stock levels and reservations.
 - **Owned data:** `inventory` DB: `stock(sku, on_hand, reserved)`, `reservations(order_id, status, lines)`, `inbox`, `outbox`. Seed includes one SKU with `on_hand = 0` and one with a low count.
-- **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`; the committed case arrives with cancellation, #8, and until then fails to the DLQ).
+- **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`; a committed reservation is released too, returning its stock to on-hand, which is how a cancelled order gives its stock back).
 - **Replies out:** `inventory.reserved`, `inventory.out-of-stock`, `inventory.committed`, `inventory.released`.
 
 ### payment-service
@@ -147,6 +147,8 @@ Rules that the diagram cannot show:
 - **Cancel from `Confirmed` or any terminal state** is rejected with `409`.
 - **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
 - **Late payment.** `payment.succeeded` arriving in `Expiring`, `Expired` or `Cancelling` records `LatePaymentIgnored` and queues `payment.refund`. The order's state does not change, but an `Expiring`/`Cancelling` order is not terminal until the refund reply also arrives.
+- **A cancelling order never abandons the command it was waiting for.** In `StockReserved` that is the charge, which may never answer (`hang`): the Payment deadline then ends the wait, as it does for any order, and the late payment rule refunds a payment that arrives afterwards. A decline recorded while cancelling is stored as `PaymentFailed` but does not move the order out of `Cancelling`.
+- **Cancel from `Expiring`, `ReleasingStock` or `Cancelling`:** `Expiring` and `ReleasingStock` are already compensating, so a cancel gets `409`; a second cancel of a `Cancelling` order is accepted and changes nothing. A refund for a payment taken in time goes before the release; a late payment is refunded after the release that was already outstanding.
 - **Compensation in the DLQ** leaves the order in its transient state until an operator replays it.
 - **Payment deadline** is the only step deadline. Reserve and commit rely on retry, DLQ and operator replay.
 - **Aggregate version checks** resolve races such as a cancel colliding with a reply: the loser reloads and re-decides.

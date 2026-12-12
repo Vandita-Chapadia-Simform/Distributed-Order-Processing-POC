@@ -260,3 +260,155 @@ describe('Order aggregate: late payment', () => {
     expect(decide(stateAfter(...(commands as readonly OrderCommand[])), command, seedCatalogue)).toEqual([]);
   });
 });
+
+const cancel: OrderCommand = { type: 'RequestCancellation', reason: 'customer_request' };
+const CANCEL_EVENT = (fromState: 'Placed' | 'StockReserved' | 'Paid') => ({
+  type: 'CancellationRequested',
+  payload: { reason: 'customer_request', fromState },
+});
+const cancelled = { type: 'OrderCancelled', payload: { reason: 'customer_request' } };
+const status = (...commands: OrderCommand[]) => stateAfter(...commands)?.status;
+
+describe('Order aggregate: requesting a cancellation', () => {
+  it.each([
+    ['Placed', [], 'Placed'],
+    ['StockReserved', [reserved], 'StockReserved'],
+    ['Paid', [reserved, paid], 'Paid'],
+  ] as const)('is accepted in %s and starts cancelling, remembering where it came from', (_name, commands, from) => {
+    const state = stateAfter(...commands);
+    expect(decide(state, cancel, seedCatalogue)).toEqual([CANCEL_EVENT(from)]);
+    expect(stateAfter(...commands, cancel)).toMatchObject({ status: 'Cancelling', cancelledFrom: from, cancelReason: 'customer_request' });
+  });
+
+  it.each([
+    ['Confirmed', [reserved, paid, committed]],
+    ['Rejected', [outOfStock]],
+    ['PaymentFailed', [reserved, declined, released]],
+    ['ReleasingStock', [reserved, declined]],
+    ['Expiring', [reserved, timedOut]],
+    ['Expired', [reserved, timedOut, released]],
+    ['Cancelled', [cancel, outOfStock]],
+  ] as const)('is refused in %s', (_name, commands) => {
+    expect(() => decide(stateAfter(...(commands as readonly OrderCommand[])), cancel, seedCatalogue)).toThrowError(
+      expect.objectContaining({ code: 'order_not_cancellable' }),
+    );
+  });
+
+  it('records nothing for a second cancel while already cancelling', () => {
+    expect(decide(stateAfter(cancel), cancel, seedCatalogue)).toEqual([]);
+  });
+
+  it('requires an existing order', () => {
+    expect(() => decide(null, cancel, seedCatalogue)).toThrowError(expect.objectContaining({ code: 'order_not_found' }));
+  });
+});
+
+describe('Order aggregate: cancelling from Placed', () => {
+  it('waits for the reserve reply; a reserved reply is recorded without leaving Cancelling', () => {
+    expect(decide(stateAfter(cancel), reserved, seedCatalogue)).toEqual([{ type: 'StockReserved', payload: { reservationId: RESERVATION } }]);
+    expect(status(cancel, reserved)).toBe('Cancelling');
+  });
+
+  it('then waits for the release, and ends Cancelled with it', () => {
+    expect(decide(stateAfter(cancel, reserved), released, seedCatalogue)).toEqual([
+      { type: 'StockReleased', payload: { reservationId: RESERVATION } },
+      cancelled,
+    ]);
+    expect(stateAfter(cancel, reserved, released)).toMatchObject({ status: 'Cancelled', stockReleased: true });
+  });
+
+  it('goes straight to Cancelled when the stock was out, with nothing to compensate', () => {
+    expect(decide(stateAfter(cancel), outOfStock, seedCatalogue)).toEqual([cancelled]);
+    expect(status(cancel, outOfStock)).toBe('Cancelled');
+  });
+
+  it.each([
+    ['a payment success, which nobody asked for', [cancel], paid],
+    ['a release before the stock was reserved', [cancel], released],
+    ['a commit reply', [cancel], committed],
+    ['a second reserved reply', [cancel, reserved], reserved],
+    ['an out-of-stock reply after the stock was reserved', [cancel, reserved], outOfStock],
+  ] as const)('records nothing useful for %s', (_name, commands, command) => {
+    const events = decide(stateAfter(...(commands as readonly OrderCommand[])), command, seedCatalogue);
+    expect(events.map((e) => e.type)).not.toContain('OrderCancelled');
+    expect(events.map((e) => e.type)).not.toContain('PaymentSucceeded');
+  });
+});
+
+describe('Order aggregate: cancelling from StockReserved', () => {
+  it('records a payment that succeeds in time, refunds it, then releases, then ends Cancelled', () => {
+    expect(decide(stateAfter(reserved, cancel), paid, seedCatalogue)).toEqual([
+      { type: 'PaymentSucceeded', payload: { paymentId: PAYMENT, amount: 4_000 } },
+    ]);
+    const afterPaid = stateAfter(reserved, cancel, paid);
+    expect(afterPaid).toMatchObject({ status: 'Cancelling', paymentId: PAYMENT });
+    expect(decide(afterPaid, released, seedCatalogue)).toEqual([]); // the refund comes first
+
+    expect(decide(afterPaid, refunded, seedCatalogue)).toEqual([{ type: 'PaymentRefunded', payload: { paymentId: PAYMENT } }]);
+    const afterRefund = stateAfter(reserved, cancel, paid, refunded);
+    expect(decide(afterRefund, released, seedCatalogue)).toEqual([
+      { type: 'StockReleased', payload: { reservationId: RESERVATION } },
+      cancelled,
+    ]);
+    expect(stateAfter(reserved, cancel, paid, refunded, released)).toMatchObject({ status: 'Cancelled', refunded: true, stockReleased: true });
+  });
+
+  it('records a decline, releases the stock and ends Cancelled, with nothing to refund', () => {
+    expect(decide(stateAfter(reserved, cancel), declined, seedCatalogue)).toEqual([{ type: 'PaymentFailed', payload: { reason: 'card_declined' } }]);
+    expect(status(reserved, cancel, declined)).toBe('Cancelling');
+    expect(decide(stateAfter(reserved, cancel, declined), released, seedCatalogue).map((e) => e.type)).toEqual(['StockReleased', 'OrderCancelled']);
+  });
+
+  it('treats the Payment deadline as the end of waiting for the payment, then releases the stock', () => {
+    expect(decide(stateAfter(reserved, cancel), timedOut, seedCatalogue)).toEqual([{ type: 'PaymentTimedOut', payload: { deadlineAt: DEADLINE } }]);
+    expect(status(reserved, cancel, timedOut)).toBe('Cancelling');
+    expect(decide(stateAfter(reserved, cancel, timedOut), released, seedCatalogue).map((e) => e.type)).toEqual(['StockReleased', 'OrderCancelled']);
+  });
+
+  it('refunds a payment that is late for a cancelling order after the release, and ends Cancelled with the refund', () => {
+    const state = stateAfter(reserved, cancel, timedOut);
+    expect(decide(state, paid, seedCatalogue)).toEqual([{ type: 'LatePaymentIgnored', payload: { paymentId: PAYMENT } }]);
+    const late = stateAfter(reserved, cancel, timedOut, paid);
+    expect(decide(late, refunded, seedCatalogue)).toEqual([]); // the release is outstanding first
+    expect(decide(late, released, seedCatalogue).map((e) => e.type)).toEqual(['StockReleased']); // not cancelled yet
+    const afterRelease = stateAfter(reserved, cancel, timedOut, paid, released);
+    expect(afterRelease?.status).toBe('Cancelling');
+    expect(decide(afterRelease, refunded, seedCatalogue).map((e) => e.type)).toEqual(['PaymentRefunded', 'OrderCancelled']);
+  });
+
+  it('waits for the payment reply before releasing: an early release reply changes nothing', () => {
+    expect(decide(stateAfter(reserved, cancel), released, seedCatalogue)).toEqual([]);
+  });
+});
+
+describe('Order aggregate: cancelling from Paid', () => {
+  it('waits for the commit reply, then refunds, then releases the committed stock, then ends Cancelled', () => {
+    expect(decide(stateAfter(reserved, paid, cancel), committed, seedCatalogue)).toEqual([
+      { type: 'StockCommitted', payload: { reservationId: RESERVATION } }, // no OrderConfirmed
+    ]);
+    expect(status(reserved, paid, cancel, committed)).toBe('Cancelling');
+    expect(decide(stateAfter(reserved, paid, cancel, committed), released, seedCatalogue)).toEqual([]); // refund first
+    expect(decide(stateAfter(reserved, paid, cancel, committed), refunded, seedCatalogue)).toEqual([
+      { type: 'PaymentRefunded', payload: { paymentId: PAYMENT } },
+    ]);
+    expect(decide(stateAfter(reserved, paid, cancel, committed, refunded), released, seedCatalogue).map((e) => e.type)).toEqual([
+      'StockReleased',
+      'OrderCancelled',
+    ]);
+  });
+
+  it('records nothing for a refund or release before the commit reply arrived', () => {
+    expect(decide(stateAfter(reserved, paid, cancel), refunded, seedCatalogue)).toEqual([]);
+    expect(decide(stateAfter(reserved, paid, cancel), released, seedCatalogue)).toEqual([]);
+  });
+});
+
+describe('Order aggregate: a payment after the order was cancelled', () => {
+  const done = [reserved, cancel, declined, released] as const;
+
+  it('is recorded as late and refunded, without changing the Cancelled state', () => {
+    expect(decide(stateAfter(...done), paid, seedCatalogue)).toEqual([{ type: 'LatePaymentIgnored', payload: { paymentId: PAYMENT } }]);
+    expect(decide(stateAfter(...done, paid), refunded, seedCatalogue)).toEqual([{ type: 'PaymentRefunded', payload: { paymentId: PAYMENT } }]);
+    expect(status(...done, paid, refunded)).toBe('Cancelled');
+  });
+});
