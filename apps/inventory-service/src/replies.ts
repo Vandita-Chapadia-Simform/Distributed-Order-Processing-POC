@@ -1,7 +1,5 @@
-import { routingKeys, type MessageEnvelope, type MissingLine } from '@dop/contracts';
-import { createMessage } from '@dop/messaging';
-
-const SERVICE = 'inventory-service';
+import { routingKeys, type MissingLine } from '@dop/contracts';
+import { createReplyRow, type Answered } from '@dop/messaging';
 
 type ReplyBody =
   | { type: 'StockReserved'; payload: { reservationId: string } }
@@ -14,18 +12,6 @@ const replyRoutingKeys = {
   StockCommitted: routingKeys.stockCommitted,
 } as const;
 
-/** The command a reply answers. */
-type Answered = Pick<MessageEnvelope, 'messageId' | 'orderId' | 'correlationId'>;
-
-/** The outbox row for a reply to a command; the type decides the routing key, so the two cannot disagree. */
-export function replyRow(command: Answered, { type, payload }: ReplyBody) {
-  const message = createMessage({
-    type,
-    orderId: command.orderId,
-    correlationId: command.correlationId,
-    causationId: command.messageId,
-    actor: { kind: 'system', id: SERVICE },
-    payload,
-  });
-  return { destination: 'rabbit', routingKey: replyRoutingKeys[type], message };
-}
+/** The outbox row for a reply to a command. */
+export const replyRow = (command: Answered, { type, payload }: ReplyBody) =>
+  createReplyRow('inventory-service', replyRoutingKeys, command, type, payload);

@@ -12,6 +12,7 @@ interface Reservation {
 /**
  * Commit a reservation in the caller's transaction: the reserved stock leaves on-hand for good.
  * Idempotent: a reservation that is already committed is answered again and changes nothing.
+ * Only a reserved reservation can be committed; any other state is a failure for an operator.
  * A reservation that does not exist for the order is a failure, so the command is retried and
  * then dead-lettered for an operator.
  */
@@ -26,7 +27,10 @@ export async function commitStock(client: PoolClient, command: CommitStock): Pro
     throw new Error(`No reservation ${reservationId} for order ${command.orderId}`);
   }
 
-  if (reservation.status !== 'committed') {
+  if (reservation.status !== 'committed' && reservation.status !== 'reserved') {
+    throw new Error(`Reservation ${reservationId} is ${reservation.status}, so it cannot be committed`);
+  }
+  if (reservation.status === 'reserved') {
     const lines = [...reservation.lines].sort((a, b) => (a.sku < b.sku ? -1 : 1));
     // Lock stock rows in SKU order, as reserving does, so concurrent commits and reserves cannot deadlock.
     await client.query('SELECT 1 FROM stock WHERE sku = ANY($1) ORDER BY sku FOR UPDATE', [lines.map((l) => l.sku)]);

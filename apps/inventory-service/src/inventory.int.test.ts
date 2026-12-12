@@ -257,6 +257,24 @@ describe('committing stock', () => {
     expect(await stockOf(b)).toEqual({ on_hand: 2, reserved: 0 });
   });
 
+  it('refuses to commit another order\'s reservation, changing nothing', async () => {
+    const widget = await sku(10);
+    const { reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    const stranger = randomUUID();
+    const c = commitCommand(stranger, reservationId);
+    await sendCommit(c);
+    const dlq = deadLetterQueueName(topo.queues.inventoryCommands);
+    await waitFor(async () => {
+      for (;;) {
+        const m = await rabbit.channel.get(dlq, { noAck: true });
+        if (!m) return undefined;
+        if (JSON.parse(m.content.toString()).messageId === c.messageId) return m;
+      }
+    }, 5000, 20);
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 4 });
+    expect(repliesTo(stranger)).toEqual([]);
+  });
+
   it('dead-letters a commit for a reservation that does not exist, changing nothing', async () => {
     const orderId = randomUUID();
     const c = commitCommand(orderId, randomUUID());

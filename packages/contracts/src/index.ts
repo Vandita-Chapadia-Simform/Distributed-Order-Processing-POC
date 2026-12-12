@@ -10,5 +10,6 @@ export type HealthResponse = z.infer<typeof healthResponseSchema>;
 export * from './actor';
 export * from './envelope';
 export * from './inventory';
+export * from './message';
 export * from './orders';
 export * from './payment';

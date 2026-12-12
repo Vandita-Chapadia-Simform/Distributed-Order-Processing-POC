@@ -151,6 +151,25 @@ export function createMessage(init: MessageInit): MessageEnvelope {
   return { messageId: randomUUID(), schemaVersion: EVENT_SCHEMA_VERSION, occurredAt: new Date().toISOString(), ...init };
 }
 
+/** The command a reply answers. */
+export type Answered = Pick<MessageEnvelope, 'messageId' | 'orderId' | 'correlationId'>;
+
+/**
+ * The outbox row for a Reply from `service` to a command: it carries the command's order and
+ * correlation ids, names the command as its cause, and is routed by its type, so the two cannot disagree.
+ */
+export function createReplyRow<T extends string>(service: string, routingKeys: Record<T, string>, command: Answered, type: T, payload: unknown) {
+  const message = createMessage({
+    type,
+    orderId: command.orderId,
+    correlationId: command.correlationId,
+    causationId: command.messageId,
+    actor: { kind: 'system', id: service },
+    payload,
+  });
+  return { destination: 'rabbit', routingKey: routingKeys[type], message };
+}
+
 // -------------------------------------------------------------- publishing
 
 export interface PublishableMessage {

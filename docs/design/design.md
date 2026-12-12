@@ -34,7 +34,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 
 ### payment-service
 - **Responsibility:** charge and refund through the mock `PaymentProvider` port.
-- **Owned data:** `payments` DB: `payments(order_id, status, amount, simulate)`, `inbox`, `outbox`.
+- **Owned data:** `payments` DB: `payments(payment_id, order_id, kind, status, amount, simulate, reason)` unique on `(order_id, kind)`, `inbox`, `outbox`.
 - **Commands in:** `payment.charge` (carries `simulate`), `payment.refund`.
 - **Replies out:** `payment.succeeded`, `payment.declined`, `payment.refunded`.
 - **Simulation modes:** `success`; `decline`; `timeout` (succeeds after 45s, so the late-payment path runs); `hang` (never replies); `flaky` (fails transiently N times, then succeeds). Delays env-configurable.
@@ -399,7 +399,7 @@ apps/
   ops-api/
 packages/
   contracts/            Zod schemas, envelope, command/reply/event catalogue (runtime dep: zod only)
-  messaging/            amqplib wrapper, declareTopology(), retry/DLQ consumer, failure headers
+  messaging/            amqplib wrapper, declareTopology(), retry/DLQ consumer, failure headers, createMessage()/createReplyRow(), inbox
   db/                   pg pool, transactions, SQL migration runner
   outbox/               outbox migration, writer, polling relay
   streams/              Redis Streams producer and consumer-group helpers

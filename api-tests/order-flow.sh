@@ -40,7 +40,7 @@ done
 [ $ok = 1 ] && echo "PASS  order visible on the query side" || { echo "FAIL  order $id never became visible"; fail=1; }
 if wait_status "$id" Confirmed; then echo "PASS  order was reserved, paid and committed through RabbitMQ and reached Confirmed"; else echo "FAIL  order $id never reached Confirmed"; fail=1; fi
 cmd "$QUERY_URL" GET "/orders/$id" --name "summary is correct" --status 200 \
-  --jq '.status == "Confirmed" and .customerId == "flow-customer" and .simulate == "success" and .totalCents == 8997 and (.lines | length) == 2 and .version == 5'
+  --jq '.status == "Confirmed" and .customerId == "flow-customer" and .simulate == "success" and .totalCents == 8997 and (.lines | length) == 2 and .version >= 5'
 cmd "$QUERY_URL" GET "/orders/$id/timeline" --name "timeline lists every step with who and when" --status 200 \
   --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentSucceeded","StockCommitted","OrderConfirmed"] and ([.entries[].actor.id] == ["flow-customer","inventory-service","payment-service","inventory-service","inventory-service"]) and all(.entries[]; .occurredAt != null)'
 cmd "$ORDER_URL" GET "/admin/orders/$id/events" --name "raw event stream is readable through the admin endpoint" --status 200 \

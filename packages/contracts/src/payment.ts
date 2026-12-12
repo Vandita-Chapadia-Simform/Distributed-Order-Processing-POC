@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { messageSchema } from './inventory';
+import { messageSchema } from './message';
 import { simulationModeSchema } from './orders';
 
 /** Routing keys of the payment Commands and Replies. */

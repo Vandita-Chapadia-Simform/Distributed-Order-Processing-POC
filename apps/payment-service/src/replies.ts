@@ -1,7 +1,5 @@
-import { paymentRoutingKeys, type MessageEnvelope } from '@dop/contracts';
-import { createMessage } from '@dop/messaging';
-
-const SERVICE = 'payment-service';
+import { paymentRoutingKeys } from '@dop/contracts';
+import { createReplyRow, type Answered } from '@dop/messaging';
 
 type ReplyBody =
   | { type: 'PaymentSucceeded'; payload: { paymentId: string; amount: number } }
@@ -12,18 +10,6 @@ const replyRoutingKeys = {
   PaymentDeclined: paymentRoutingKeys.paymentDeclined,
 } as const;
 
-/** The command a reply answers. */
-type Answered = Pick<MessageEnvelope, 'messageId' | 'orderId' | 'correlationId'>;
-
-/** The outbox row for a reply to a command; the type decides the routing key, so the two cannot disagree. */
-export function replyRow(command: Answered, { type, payload }: ReplyBody) {
-  const message = createMessage({
-    type,
-    orderId: command.orderId,
-    correlationId: command.correlationId,
-    causationId: command.messageId,
-    actor: { kind: 'system', id: SERVICE },
-    payload,
-  });
-  return { destination: 'rabbit', routingKey: replyRoutingKeys[type], message };
-}
+/** The outbox row for a reply to a command. */
+export const replyRow = (command: Answered, { type, payload }: ReplyBody) =>
+  createReplyRow('payment-service', replyRoutingKeys, command, type, payload);

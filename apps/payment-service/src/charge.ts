@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { ChargePayment } from '@dop/contracts';
 import type { PoolClient } from '@dop/db';
 import { enqueue } from '@dop/outbox';
-import type { PaymentProvider } from './provider';
+import type { ChargeOutcome, PaymentProvider } from './provider';
 import { replyRow } from './replies';
 
 interface Payment {
   payment_id: string;
-  status: 'succeeded' | 'declined';
+  status: ChargeOutcome['status'];
   amount: number;
   reason: string | null;
 }
@@ -21,6 +21,11 @@ const answer = (command: ChargePayment, payment: Payment) =>
  * Charge an order through the provider, in the caller's transaction, and queue the reply.
  * One charge per order: a resent command is answered from the recorded charge and the provider is
  * not called again. A provider that cannot answer throws, so the whole command is retried.
+ *
+ * The provider is called inside the transaction. Commands are handled one at a time per consumer,
+ * so two charges for one order do not overlap today; if they ever did, the unique (order_id, kind)
+ * key makes the loser fail and be answered from the winner's row. A real provider would also need
+ * an idempotency key on the charge request.
  */
 export async function chargePayment(
   client: PoolClient,

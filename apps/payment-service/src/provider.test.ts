@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mockProvider } from './provider';
+import { assertFlakyCanSucceed, mockProvider } from './provider';
 
 const charge = (simulate: Parameters<ReturnType<typeof mockProvider>['charge']>[0]['simulate'], attempt = 0) => ({
   orderId: 'o1',
@@ -33,5 +33,17 @@ describe('mock payment provider', () => {
 
   it.each(['timeout', 'hang'] as const)('does not support the %s mode yet', async (mode) => {
     await expect(mockProvider().charge(charge(mode))).rejects.toThrow(/not supported/);
+  });
+});
+
+describe('flaky configuration', () => {
+  it('accepts as many failures as the retry tiers can absorb', () => {
+    expect(() => assertFlakyCanSucceed(2, 3)).not.toThrow();
+    expect(() => assertFlakyCanSucceed(3, 3)).not.toThrow(); // fails on attempts 0-2, succeeds on the last retry
+    expect(() => assertFlakyCanSucceed(0, 3)).not.toThrow();
+  });
+
+  it('refuses more failures than there are retries, since the charge would end in the DLQ', () => {
+    expect(() => assertFlakyCanSucceed(4, 3)).toThrow(/FLAKY_FAILURES/);
   });
 });

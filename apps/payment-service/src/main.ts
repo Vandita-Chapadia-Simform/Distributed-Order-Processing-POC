@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { buildApp } from './app';
 import { paymentMigrations } from './migrations';
 import { startPayment } from './payment';
-import { DEFAULT_FLAKY_FAILURES, mockProvider } from './provider';
+import { assertFlakyCanSucceed, DEFAULT_FLAKY_FAILURES, mockProvider } from './provider';
 
 const config = loadConfig(
   z.object({
@@ -25,6 +25,9 @@ const exitOnLostBroker = (err: Error) => {
   process.exit(1);
 };
 
+const retryDelaysMs = parseRetryDelays(config.RETRY_DELAYS_MS);
+assertFlakyCanSucceed(config.FLAKY_FAILURES, retryDelaysMs.length);
+
 const pool = createPool(config.DATABASE_URL);
 const applied = await migrate(pool, paymentMigrations());
 if (applied.length > 0) console.log(`payment-service applied migrations: ${applied.join(', ')}`);
@@ -32,7 +35,7 @@ if (applied.length > 0) console.log(`payment-service applied migrations: ${appli
 const payment = await startPayment({
   pool,
   rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
-  topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
+  topology: systemTopology({ retryDelaysMs }),
   provider: mockProvider({ flakyFailures: config.FLAKY_FAILURES }),
   onError: (err) => console.error('outbox relay error:', err),
   onLost: exitOnLostBroker,
