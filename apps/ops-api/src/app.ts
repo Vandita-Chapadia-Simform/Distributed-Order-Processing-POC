@@ -47,6 +47,7 @@ export function buildApp({ serviceName, ops }: AppOptions) {
     if (!operator) return reply.code(400).send(needOperator);
     const params = itemParams.safeParse(req.params);
     if (!params.success) return reply.code(400).send({ error: 'invalid_params' });
+    if (!ops.knows(params.data.queue)) return reply.code(404).send({ error: 'unknown_queue' });
     const outcome = await ops.replay(params.data.queue, params.data.id, operator);
     if (!outcome) return reply.code(404).send({ error: 'dead_letter_not_found' });
     const body = { replayed: outcome.outcome === 'replayed' ? 1 : 0, refused: outcome.outcome === 'refused' ? 1 : 0, results: [outcome] };

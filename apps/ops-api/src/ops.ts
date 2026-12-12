@@ -49,6 +49,7 @@ export interface Ops {
 
 const FAILURE_HEADERS = ['x-attempt', 'x-failure-reason', 'x-failed-at', 'x-failed-service'];
 
+const refusal = (count: number) => `already replayed ${count} times (the limit is ${MAX_REPLAYS})`;
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
@@ -143,7 +144,7 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
   async function replayHeld(queue: string, msg: GetMessage, operator: Actor): Promise<ReplayOutcome> {
     const item = toDeadLetter(queue, msg);
     if (item.replayCount >= MAX_REPLAYS) {
-      return { queue, id: item.id, outcome: 'refused', reason: `already replayed ${item.replayCount} times (the limit is ${MAX_REPLAYS})`, replayCount: item.replayCount };
+      return { queue, id: item.id, outcome: 'refused', reason: refusal(item.replayCount), replayCount: item.replayCount };
     }
     const headers: Record<string, unknown> = { ...msg.properties.headers };
     for (const name of FAILURE_HEADERS) delete headers[name];
@@ -187,11 +188,12 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
     if (!job || !(await job.isFailed())) return undefined;
     const count = Number((await redis.hget(replaysKey, `${name}:${id}`)) ?? 0);
     if (count >= MAX_REPLAYS) {
-      return { queue: name, id, outcome: 'refused', reason: `already replayed ${count} times (the limit is ${MAX_REPLAYS})`, replayCount: count };
+      return { queue: name, id, outcome: 'refused', reason: refusal(count), replayCount: count };
     }
     await record('replay', 'bullmq', name, id, str(job.failedReason), operator);
-    await job.retry('failed', { resetAttemptsMade: true }); // through BullMQ: the queue's worker runs it again
+    // Count first: a crash between the two then over-counts a replay, and never lets the cap be passed.
     await redis.hincrby(replaysKey, `${name}:${id}`, 1);
+    await job.retry('failed', { resetAttemptsMade: true }); // through BullMQ: the queue's worker runs it again
     return { queue: name, id, outcome: 'replayed', replayCount: count + 1 };
   }
 
@@ -261,6 +263,7 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
           if (!job || !(await job.isFailed())) return false;
           await record('discard', 'bullmq', queue, id, str(job.failedReason), operator);
           await job.remove();
+          await redis.hdel(replaysKey, `${queue}:${id}`); // a reused job id starts from zero
           return true;
         }
         if (!dlqs.includes(queue)) return false;

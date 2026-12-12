@@ -244,7 +244,9 @@ describe('replaying a RabbitMQ dead letter', () => {
 
   it('answers 404 for a message that is not there, and 400 without an operator', async () => {
     expect((await replay(inventoryDlq, randomUUID())).statusCode).toBe(404);
-    expect((await replay('no.such.dlq', randomUUID())).statusCode).toBe(404);
+    const unknown = await replay('no.such.dlq', randomUUID());
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json().error).toBe('unknown_queue');
     const p = await park(inventoryDlq);
     const res = await replay(inventoryDlq, p.messageId, {});
     expect(res.statusCode).toBe(400);
@@ -383,8 +385,11 @@ describe('discarding a dead letter', () => {
   it('removes a failed job and records who did it', async () => {
     const jobId = randomUUID();
     await failedJob(sendEmail, 'send-email', { n: 3 }, jobId);
+    await replay('send-email', jobId);
+    await failedAgain(sendEmail, jobId); // replayed once, so a count is kept for it
     expect((await discard('send-email', jobId)).statusCode).toBe(204);
     expect(await sendEmail.getJob(jobId)).toBeUndefined();
+    expect(await rd.redis.hexists(`${bullPrefix}:replays`, `send-email:${jobId}`)).toBe(0); // a reused job id starts from zero
     expect((await audit()).find((e) => e.id === jobId)).toMatchObject({ action: 'discard', source: 'bullmq', queue: 'send-email', operator: { id: 'op-ada' }, failureReason: 'smtp unreachable' });
   });
 
