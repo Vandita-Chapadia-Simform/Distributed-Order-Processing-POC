@@ -34,7 +34,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCancelOrder } from './cancel-order';
 import { createDeadlineHandler, createDeadlineQueue } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
-import { readStream } from './eventstore';
+import { ConcurrencyError, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
 import { createPlaceOrder } from './place-order';
 import { startOrderRuntime, type RunningOrderRuntime } from './runtime';
@@ -793,6 +793,94 @@ describe('a cancel racing a reply', () => {
       expect(typesSent(id)).not.toContain('RefundPayment');
       const versions = (await readStream(db.pool, id)).map((e) => e.version);
       expect(versions).toEqual(versions.map((_, i) => i + 1)); // no gap, no duplicate
+    }
+  });
+});
+
+describe('a cancel racing the other replies', () => {
+  const settle = async (ids: string[]) => {
+    for (const id of ids) await waitFor(async () => (await history(id)).includes('CancellationRequested'));
+  };
+  const count = (list: string[], type: string) => list.filter((t) => t === type).length;
+  /** A deadline job that loses the version check fails that attempt, and BullMQ runs the next one. */
+  const fireDeadlineWithRetry = async (id: string) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fireDeadline(id);
+      } catch (err) {
+        if (!(err instanceof ConcurrencyError) || attempt >= 3) throw err;
+      }
+    }
+  };
+
+  it('cancel and the payment reply together: the payment is refunded once if it was taken, and the order ends Cancelled', async () => {
+    const orders = await Promise.all(Array.from({ length: 10 }, () => orderAt('reserved')));
+    await Promise.all(orders.flatMap((id) => [cancelOrder(id), sendReply(paid(id))]));
+    await settle(orders);
+    for (const id of orders) {
+      // whichever won, a payment taken is refunded before the release
+      await waitFor(async () => typesSent(id).includes('RefundPayment'));
+      await sendReply(refunded(id));
+      await waitFor(async () => typesSent(id).includes('ReleaseStock'));
+      await sendReply(released(id));
+      await reaches(id, 'OrderCancelled');
+      const types = await history(id);
+      expect(count(types, 'CancellationRequested')).toBe(1);
+      expect(count(types, 'PaymentRefunded')).toBe(1);
+      expect(count(types, 'OrderCancelled')).toBe(1);
+      expect(count(typesSent(id), 'RefundPayment')).toBe(1);
+      expect(count(typesSent(id), 'ReleaseStock')).toBe(1);
+      const versions = (await readStream(db.pool, id)).map((e) => e.version);
+      expect(versions).toEqual(versions.map((_, i) => i + 1));
+    }
+  });
+
+  it('cancel and the commit reply together: the order is Confirmed and the cancel refused, or cancelled with the committed stock released', async () => {
+    const orders = await Promise.all(Array.from({ length: 10 }, () => orderAt('paid')));
+    const results = await Promise.all(orders.flatMap((id) => [cancelOrder(id).then(() => 'cancelled', (e: unknown) => (e as { code?: string }).code), sendReply(committed(id))]));
+    await Promise.all(orders.map((id) => waitFor(async () => (await history(id)).includes('StockCommitted'))));
+    await settled();
+    expect(results.filter((r) => typeof r === 'string' && r !== 'cancelled' && r !== 'order_not_cancellable')).toEqual([]);
+
+    for (const id of orders) {
+      const types = await history(id);
+      if (types.includes('CancellationRequested')) {
+        // cancel won the version check: no confirmation, a refund then a release of the committed stock
+        expect(types).not.toContain('OrderConfirmed');
+        await waitFor(async () => typesSent(id).includes('RefundPayment'));
+        await sendReply(refunded(id));
+        await waitFor(async () => typesSent(id).includes('ReleaseStock'));
+        await sendReply(released(id));
+        await reaches(id, 'OrderCancelled');
+        expect(count(typesSent(id), 'ReleaseStock')).toBe(1);
+      } else {
+        // the commit reply won: the order is Confirmed, so the cancel was refused
+        expect(types).toContain('OrderConfirmed');
+        expect(typesSent(id)).not.toContain('RefundPayment');
+      }
+    }
+  });
+
+  it('cancel and the Payment deadline together: the cancel wins and the order ends Cancelled, or the deadline wins and the cancel is refused while the order expires', async () => {
+    const orders = await Promise.all(Array.from({ length: 10 }, () => orderAt('reserved', 'hang')));
+    const results = await Promise.all(
+      orders.flatMap((id) => [cancelOrder(id).then(() => 'cancelled', (e: unknown) => (e as { code?: string }).code), fireDeadlineWithRetry(id)]),
+    );
+    expect(results.filter((r) => typeof r === 'string' && r !== 'cancelled' && r !== 'order_not_cancellable')).toEqual([]);
+
+    for (const id of orders) {
+      await waitFor(async () => typesSent(id).includes('ReleaseStock'));
+      await sendReply(released(id));
+      const types = await waitFor(async () => {
+        const t = await history(id);
+        return t.includes('OrderCancelled') || t.includes('OrderExpired') ? t : undefined;
+      });
+      expect(count(types, 'PaymentTimedOut')).toBe(1); // the deadline ended the wait, whichever came first
+      expect(count(types, 'StockReleased')).toBe(1);
+      expect(count(typesSent(id), 'ReleaseStock')).toBe(1);
+      // the order ends in exactly one of the two ways
+      expect(count(types, 'OrderCancelled') + count(types, 'OrderExpired')).toBe(1);
+      expect(types.includes('CancellationRequested')).toBe(types.includes('OrderCancelled'));
     }
   });
 });

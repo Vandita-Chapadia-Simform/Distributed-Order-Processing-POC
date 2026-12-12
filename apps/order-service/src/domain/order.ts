@@ -259,12 +259,15 @@ export function compensationDue(state: OrderState): 'RefundPayment' | 'ReleaseSt
 /** The payment a refund gives back. */
 export const refundTarget = (state: OrderState) => state.paymentId ?? state.latePaymentId;
 
+/** The event that ends a cancelled order. */
+const orderCancelledEvent = (state: OrderState): OrderEvent => ({ type: 'OrderCancelled', payload: { reason: state.cancelReason ?? 'cancelled' } });
+
 /** A Cancelling order that waits on nothing and owes nothing ends Cancelled with the last event. */
 function endCancellation(state: OrderState, events: OrderEvent[]): OrderEvent[] {
   if (state.status !== 'Cancelling' || events.length === 0) return events;
   const after = events.reduce<OrderState>((s, e) => evolve(s, e, s.orderId), state);
   if (after.status !== 'Cancelling' || awaitedBeforeCancel(after) !== null || compensationDue(after) !== null) return events;
-  return [...events, { type: 'OrderCancelled', payload: { reason: after.cancelReason ?? 'cancelled' } }];
+  return [...events, orderCancelledEvent(after)];
 }
 
 /**
@@ -300,7 +303,7 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
         return [{ type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: command.missingLines } }];
       }
       // Nothing was reserved, so a cancelling order has nothing to compensate.
-      return awaited === 'ReserveStock' ? [{ type: 'OrderCancelled', payload: { reason: state.cancelReason ?? 'cancelled' } }] : [];
+      return awaited === 'ReserveStock' ? [orderCancelledEvent(state)] : [];
     case 'RecordPaymentSucceeded':
       if (state.status === 'StockReserved' || awaited === 'ChargePayment') {
         return [{ type: 'PaymentSucceeded', payload: { paymentId: command.paymentId, amount: command.amount } }];
@@ -343,7 +346,7 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
   }
 }
 
-/** A cancelling order keeps its status while the replies it was waiting for are recorded. */
+/** A cancelling order keeps `Cancelling` while the replies it was waiting for are recorded; any other order moves to `next`. */
 const stay = (state: OrderState, next: OrderState['status']): OrderState['status'] => (state.status === 'Cancelling' ? 'Cancelling' : next);
 
 /** Apply one recorded event to the state. The order id is the event stream's id. */

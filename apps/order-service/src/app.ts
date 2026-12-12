@@ -12,6 +12,7 @@ import Fastify from 'fastify';
 import { z } from 'zod';
 import type { CancelOrderUseCase } from './cancel-order';
 import { DomainError } from './domain/order';
+import { ConcurrencyError } from './eventstore';
 import { IdempotencyKeyReusedError, type PlaceOrderUseCase } from './place-order';
 
 export interface AppOptions {
@@ -23,6 +24,10 @@ export interface AppOptions {
 }
 
 const idParam = z.object({ id: z.uuid() });
+
+/** The customer named in X-Customer-Id, if any. */
+const customerIdFrom = (header: string | string[] | undefined) =>
+  typeof header === 'string' && header.trim() !== '' ? header.trim() : undefined;
 
 export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: AppOptions) {
   const app = Fastify({ logger: false });
@@ -48,8 +53,7 @@ export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: A
       if (!parsed.success) {
         return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
       }
-      const customer = req.headers['x-customer-id'];
-      const customerId = typeof customer === 'string' && customer.trim() !== '' ? customer.trim() : ANONYMOUS_CUSTOMER_ID;
+      const customerId = customerIdFrom(req.headers['x-customer-id']) ?? ANONYMOUS_CUSTOMER_ID;
 
       try {
         const { orderId } = await placeOrder({ idempotencyKey: key.trim(), customerId, ...parsed.data });
@@ -70,8 +74,7 @@ export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: A
       if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
       const parsed = cancelOrderRequestSchema.safeParse(req.body ?? {});
       if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
-      const customer = req.headers['x-customer-id'];
-      const customerId = typeof customer === 'string' && customer.trim() !== '' ? customer.trim() : undefined;
+      const customerId = customerIdFrom(req.headers['x-customer-id']);
 
       try {
         const { orderId } = await cancelOrder({ orderId: params.data.id, reason: parsed.data.reason, ...(customerId ? { customerId } : {}) });
@@ -80,6 +83,10 @@ export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: A
         if (err instanceof DomainError) {
           const status = err.code === 'order_not_found' ? 404 : err.code === 'order_not_cancellable' ? 409 : 422;
           return reply.code(status).send({ error: err.code, message: err.message });
+        }
+        // The order kept changing under every attempt: nothing was recorded, so the caller can simply try again.
+        if (err instanceof ConcurrencyError) {
+          return reply.code(503).header('Retry-After', '1').send({ error: 'order_busy', message: 'The order changed while cancelling; try again' });
         }
         throw err;
       }

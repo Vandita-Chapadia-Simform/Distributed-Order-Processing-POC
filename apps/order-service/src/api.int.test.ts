@@ -16,6 +16,7 @@ import { seedCatalogue } from './domain/catalogue';
 import { appendEvents, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
 import { createCancelOrder } from './cancel-order';
+import { ConcurrencyError } from './eventstore';
 import { createPlaceOrder } from './place-order';
 
 let db: TestDb;
@@ -238,6 +239,22 @@ describe('POST /orders/:id/cancel', () => {
     const { orderId } = (await post(body)).json();
     await record(orderId, { type: 'CancellationRequested', payload: { reason: 'x', fromState: 'Placed' } }, { type: 'OrderCancelled', payload: { reason: 'x' } });
     expect((await cancelPost(orderId)).statusCode).toBe(409);
+  });
+
+  it('answers 503 with Retry-After, recording nothing, when the order changes under every attempt', async () => {
+    const { orderId } = (await post(body)).json();
+    const busy = buildApp({
+      serviceName: 'order-service',
+      cancelOrder: async () => {
+        throw new ConcurrencyError(orderId, 1);
+      },
+    });
+    const res = await busy.inject({ method: 'POST', url: `/orders/${orderId}/cancel` });
+    expect(res.statusCode).toBe(503);
+    expect(res.headers['retry-after']).toBe('1');
+    expect(res.json().error).toBe('order_busy');
+    expect(await types(orderId)).toEqual(['OrderPlaced']);
+    await busy.close();
   });
 
   it('answers 404 for an unknown order, 400 for a bad id or reason', async () => {
