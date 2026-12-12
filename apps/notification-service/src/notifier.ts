@@ -43,7 +43,8 @@ function emailFor(event: EventEnvelope): { template: EmailTemplate; params: Emai
 }
 
 async function logEmail(client: PoolClient, event: EventEnvelope, template: EmailTemplate, recipient: string | null, status: 'queued' | 'skipped') {
-  await client.query('INSERT INTO email_log (event_id, order_id, template, recipient, status) VALUES ($1, $2, $3, $4, $5)', [
+  // DO NOTHING: the worker may already have logged the send, and a log row must never fail the handler.
+  await client.query('INSERT INTO email_log (event_id, order_id, template, recipient, status) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING', [
     event.eventId,
     event.streamId,
     template,

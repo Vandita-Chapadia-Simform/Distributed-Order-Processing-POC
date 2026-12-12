@@ -57,6 +57,16 @@ export function describeSendError(err: unknown): string {
   return [code, ...parts].filter(Boolean).join(': ') || err.name;
 }
 
+/** Record a failed attempt. A mail that already went out stays sent: this write can arrive after a later success. */
+export async function markAttemptFailed(pool: Pool, eventId: string, { final, attempts, error }: { final: boolean; attempts: number; error: string }): Promise<void> {
+  await pool.query("UPDATE email_log SET status = $2, attempts = $3, last_error = $4 WHERE event_id = $1 AND status <> 'sent'", [
+    eventId,
+    final ? 'failed' : 'retrying',
+    attempts,
+    error,
+  ]);
+}
+
 export interface EmailWorkerOptions extends EmailQueueOptions {
   pool: Pool;
   send: SendMail;
@@ -80,9 +90,13 @@ export function startEmailWorker({ connection, prefix, pool, send, onError = () 
       const { messageId } = await send({ to: data.to, ...renderEmail(data) }).catch((err: unknown) => {
         throw new Error(`Sending to ${data.to} failed: ${describeSendError(err)}`, { cause: err });
       });
+      // An upsert: the worker can finish before the handler that added the job has committed its log row.
       await pool.query(
-        "UPDATE email_log SET status = 'sent', attempts = $2, last_error = NULL, smtp_message_id = $3, sent_at = now() WHERE event_id = $1",
-        [eventId, job.attemptsMade + 1, messageId],
+        `INSERT INTO email_log (event_id, order_id, template, recipient, status, attempts, smtp_message_id, sent_at)
+         VALUES ($1, $2, $3, $4, 'sent', $5, $6, now())
+         ON CONFLICT (event_id) DO UPDATE
+           SET status = 'sent', attempts = $5, last_error = NULL, smtp_message_id = $6, sent_at = now()`,
+        [eventId, data.orderId, data.template, data.to, job.attemptsMade + 1, messageId],
       );
     },
     { connection, ...(prefix ? { prefix } : {}) },
@@ -91,9 +105,7 @@ export function startEmailWorker({ connection, prefix, pool, send, onError = () 
   worker.on('failed', (job, err) => {
     if (!job?.id) return;
     const final = job.attemptsMade >= (job.opts.attempts ?? EMAIL_ATTEMPTS);
-    pool
-      .query('UPDATE email_log SET status = $2, attempts = $3, last_error = $4 WHERE event_id = $1', [job.id, final ? 'failed' : 'retrying', job.attemptsMade, err.message])
-      .catch(onError);
+    markAttemptFailed(pool, job.id, { final, attempts: job.attemptsMade, error: err.message }).catch(onError);
   });
   worker.on('error', onError);
   return worker;

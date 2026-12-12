@@ -6,7 +6,7 @@ import { createTestDb, createTestRedis, testMailpit, testUrls, waitFor, type Tes
 import type { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createEmailQueue, createMailer, EMAIL_ATTEMPTS, startEmailWorker, type SendMail } from './email';
+import { createEmailQueue, createMailer, EMAIL_ATTEMPTS, markAttemptFailed, startEmailWorker, type SendMail } from './email';
 import { orderEvent, orderPlaced } from './fixtures';
 import { notificationMigrations } from './migrations';
 import { handleEvent, startNotifier, type RunningNotifier } from './notifier';
@@ -187,6 +187,32 @@ describe('redelivery', () => {
   });
 });
 
+describe('the worker and the log', () => {
+  it('records the send even when the worker finishes before the log row is committed, and the late log row does not undo it', async () => {
+    const { orderId, to } = await placeOrder();
+    await waitFor(async () => (await db.pool.query('SELECT 1 FROM order_contacts WHERE order_id = $1', [orderId])).rowCount === 1);
+    const event = orderEvent('OrderConfirmed', orderId, 2, { total: 5998 });
+    // the job is added and worked before handleEvent has committed anything
+    await queue.add(SEND_EMAIL_QUEUE, { to, template: 'order-confirmed', orderId, params: { totalCents: 5998 } }, { jobId: event.eventId });
+    await waitFor(async () => (await logOf(event.eventId))?.status === 'sent');
+
+    await handleEvent(db.pool, queue, event); // the stream entry arrives afterwards: its log row finds the existing one
+    expect(await logOf(event.eventId)).toMatchObject({ status: 'sent', recipient: to, order_id: orderId });
+    expect((await mailTo(to)).filter((m) => m.Subject.includes('confirmed'))).toHaveLength(1);
+  });
+
+  it('keeps a sent mail sent when a failure from an earlier attempt is written late', async () => {
+    const { orderId, to } = await placeOrder();
+    const event = orderEvent('OrderConfirmed', orderId, 2, { total: 5998 });
+    await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await logOf(event.eventId))?.status === 'sent');
+    // a late 'failed' listener write is just this statement
+    await markAttemptFailed(db.pool, event.eventId, { final: true, attempts: 5, error: 'late' });
+    expect(await logOf(event.eventId)).toMatchObject({ status: 'sent', last_error: null });
+    expect(to).toBeTruthy();
+  });
+});
+
 describe('an order without a known customer', () => {
   it('is logged as skipped and does not block the mail behind it', async () => {
     const unknown = orderEvent('OrderConfirmed', randomUUID(), 2, { total: 5998 }); // no OrderPlaced was ever seen
@@ -220,7 +246,7 @@ describe('the email provider is down', () => {
     expect(await (await queue.getFailed()).map((j) => j.id)).toContain(event.eventId);
 
     smtpUp = true; // Mailpit is back
-    await failed.retry('failed');
+    await failed.retry('failed', { resetAttemptsMade: true }); // a fresh run of 5 attempts, with backoff
     await waitFor(async () => (await mailTo(to)).length === 1, 10_000);
     await waitFor(async () => (await logOf(event.eventId))?.status === 'sent');
     expect(await queue.getJob(event.eventId).then((j) => j?.isCompleted())).toBe(true);
