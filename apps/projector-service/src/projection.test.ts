@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { orderConfirmed, orderPlaced, orderRejected, paymentFailed, paymentSucceeded, stockCommitted, stockReleased, stockReserved } from './fixtures';
+import {
+  latePaymentIgnored,
+  orderConfirmed,
+  orderExpired,
+  orderPlaced,
+  orderRejected,
+  paymentFailed,
+  paymentRefunded,
+  paymentSucceeded,
+  paymentTimedOut,
+  stockCommitted,
+  stockReleased,
+  stockReserved,
+} from './fixtures';
 import { applyEvent, toTimelineEntry } from './projection';
 
 describe('order summary projection', () => {
@@ -49,6 +62,25 @@ describe('order summary projection', () => {
     const releasing = applyEvent(reserved, paymentFailed(id))!;
     expect(releasing).toMatchObject({ status: 'ReleasingStock', version: 3 });
     expect(applyEvent(releasing, stockReleased(id))).toMatchObject({ status: 'PaymentFailed', version: 4 });
+  });
+
+  it('shows Expiring after the payment deadline, still Expiring once the stock is released, and Expired at the end', () => {
+    const reserved = applyEvent(applyEvent(null, orderPlaced()), stockReserved('x'))!;
+    const id = reserved.orderId;
+    const expiring = applyEvent(reserved, paymentTimedOut(id))!;
+    expect(expiring).toMatchObject({ status: 'Expiring', version: 3 });
+    const released = applyEvent(expiring, stockReleased(id, 4))!;
+    expect(released).toMatchObject({ status: 'Expiring', version: 4 }); // not PaymentFailed: the order did not fail, it expired
+    expect(applyEvent(released, orderExpired(id, 5))).toMatchObject({ status: 'Expired', version: 5 });
+  });
+
+  it('keeps the status of an expired order for a late payment and its refund, and advances the version', () => {
+    const reserved = applyEvent(applyEvent(null, orderPlaced()), stockReserved('x'))!;
+    const id = reserved.orderId;
+    const expired = [paymentTimedOut(id), stockReleased(id, 4), orderExpired(id, 5)].reduce((s, e) => applyEvent(s, e)!, reserved);
+    const late = applyEvent(expired, latePaymentIgnored(id, 6))!;
+    expect(late).toMatchObject({ status: 'Expired', version: 6 });
+    expect(applyEvent(late, paymentRefunded(id, 7))).toMatchObject({ status: 'Expired', version: 7 });
   });
 
   it('rejects an OrderPlaced with a malformed payload', () => {

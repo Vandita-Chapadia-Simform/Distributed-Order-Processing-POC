@@ -57,6 +57,7 @@ services:
       REDIS_URL: redis://redis:6379
       AMQP_URL: amqp://guest:guest@rabbitmq:5672
       RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
+      PAYMENT_DEADLINE_MS: ${PAYMENT_DEADLINE_MS:-30000}
     ports: ["3001:3001"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -124,6 +125,7 @@ services:
       AMQP_URL: amqp://guest:guest@rabbitmq:5672
       RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
       FLAKY_FAILURES: ${FLAKY_FAILURES:-2}
+      TIMEOUT_REPLY_MS: ${TIMEOUT_REPLY_MS:-45000}
     ports: ["3004:3004"]
     depends_on:
       postgres: { condition: service_healthy }

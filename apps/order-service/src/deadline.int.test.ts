@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto';
+import { paymentDeadlineJobId, type MessageEnvelope, type SimulationMode } from '@dop/contracts';
+import { connectRabbit, createMessage, declareTopology, deleteTopology, publishMessage, systemTopology, type Rabbit } from '@dop/messaging';
+import { createTestDb, createTestRedis, testPrefix, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
+import type { Queue, Worker } from 'bullmq';
+import { Redis } from 'ioredis';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDeadlineHandler, createDeadlineQueue, startDeadlineWorker } from './deadline';
+import { seedCatalogue } from './domain/catalogue';
+import { readStream } from './eventstore';
+import { orderMigrations } from './migrations';
+import { createPlaceOrder } from './place-order';
+import { startOrderRuntime, type RunningOrderRuntime } from './runtime';
+
+/** The real thing: the relay schedules a BullMQ job and the worker fires it, on a short deadline. */
+const DEADLINE_MS = 400;
+
+let db: TestDb;
+let rd: TestRedis;
+let rabbit: Rabbit;
+let runtime: RunningOrderRuntime;
+let bull: Redis;
+let queue: Queue;
+const topo = systemTopology({ prefix: testPrefix(), retryDelaysMs: [30, 60, 90] });
+const bullPrefix = `bull.${randomUUID().slice(0, 8)}`;
+const sent: MessageEnvelope[] = [];
+
+beforeAll(async () => {
+  db = await createTestDb(testUrls.orders, orderMigrations());
+  rd = createTestRedis();
+  rabbit = await connectRabbit(testUrls.rabbit);
+  await declareTopology(rabbit.channel, topo.spec);
+  for (const q of [topo.queues.inventoryCommands, topo.queues.paymentCommands]) {
+    await rabbit.channel.consume(q, (m) => void (m && sent.push(JSON.parse(m.content.toString()))), { noAck: true });
+  }
+  bull = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
+  queue = createDeadlineQueue({ connection: bull, prefix: bullPrefix });
+  runtime = await startOrderRuntime({
+    pool: db.pool,
+    rabbit: await connectRabbit(testUrls.rabbit),
+    topology: topo,
+    streamPublisher: async () => undefined,
+    bullConnection: bull,
+    bullPrefix,
+    paymentDeadlineMs: DEADLINE_MS,
+    relayPollMs: 20,
+  });
+});
+afterAll(async () => {
+  await runtime.stop();
+  await queue.obliterate({ force: true });
+  await queue.close();
+  bull.disconnect();
+  await deleteTopology(rabbit.channel, topo.spec);
+  await rabbit.close();
+  await rd.drop();
+  await db.drop();
+});
+
+const history = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
+const sentTypes = (orderId: string) => sent.filter((m) => m.orderId === orderId).map((m) => m.type);
+
+async function reservedOrder(simulate: SimulationMode = 'hang') {
+  const { orderId } = await createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue })({
+    idempotencyKey: randomUUID(),
+    lines: [{ sku: 'SKU-WIDGET', qty: 1 }],
+    simulate,
+  });
+  await waitFor(async () => sentTypes(orderId).includes('ReserveStock'));
+  await publishMessage(
+    rabbit.channel,
+    topo.exchanges.replies,
+    'inventory.reserved',
+    createMessage({
+      type: 'StockReserved',
+      orderId,
+      correlationId: orderId,
+      causationId: null,
+      actor: { kind: 'system', id: 'inventory-service' },
+      payload: { reservationId: randomUUID() },
+    }),
+  );
+  await waitFor(async () => sentTypes(orderId).includes('ChargePayment'));
+  return orderId;
+}
+
+describe('the Payment deadline, end to end through BullMQ', () => {
+  it('fires after the deadline on an order that never got a payment answer, and starts the release', async () => {
+    const startedAt = Date.now();
+    const orderId = await reservedOrder();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']); // not yet
+
+    await waitFor(async () => (await history(orderId)).includes('PaymentTimedOut'), 5000, 25);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(DEADLINE_MS);
+    await waitFor(async () => sentTypes(orderId).includes('ReleaseStock'));
+    expect(sentTypes(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+    const timedOut = (await readStream(db.pool, orderId))[2]!;
+    expect(timedOut).toMatchObject({ actor: { id: 'payment-deadline' }, causationId: paymentDeadlineJobId(orderId) });
+  });
+
+  it('does nothing when the order was declined before the deadline', async () => {
+    const orderId = await reservedOrder('decline');
+    await publishMessage(
+      rabbit.channel,
+      topo.exchanges.replies,
+      'payment.declined',
+      createMessage({
+        type: 'PaymentDeclined',
+        orderId,
+        correlationId: orderId,
+        causationId: null,
+        actor: { kind: 'system', id: 'payment-service' },
+        payload: { reason: 'card_declined' },
+      }),
+    );
+    await waitFor(async () => (await history(orderId)).includes('PaymentFailed'));
+    // the deadline job is still due: wait until it has fired and completed
+    const job = await waitFor(async () => queue.getJob(paymentDeadlineJobId(orderId)));
+    await waitFor(async () => (await job.isCompleted()) || (await job.isFailed()), 5000, 25);
+    expect(await job.isCompleted()).toBe(true);
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']);
+  });
+});
+
+describe('retrying a deadline job', () => {
+  let worker: Worker;
+  const retryQueueName = 'payment-deadline';
+
+  it('is tried 3 times in all: a handler that fails twice succeeds on the third attempt, one that always fails ends in the failed set', async () => {
+    // A second queue on its own prefix, so the runtime's worker does not pick these jobs up.
+    const prefix = `bull.${randomUUID().slice(0, 8)}`;
+    const q = createDeadlineQueue({ connection: bull, prefix });
+    const attempts = new Map<string, number>();
+    const handler = (async (job: { orderId: string }) => {
+      const n = (attempts.get(job.orderId) ?? 0) + 1;
+      attempts.set(job.orderId, n);
+      if (job.orderId === flakyOrder || job.orderId === brokenOrder) {
+        if (job.orderId === brokenOrder || n < 3) throw new Error('database unavailable');
+      }
+    }) as ReturnType<typeof createDeadlineHandler>;
+    const flakyOrder = randomUUID();
+    const brokenOrder = randomUUID();
+    worker = startDeadlineWorker({ connection: bull, prefix, handler });
+    try {
+      for (const orderId of [flakyOrder, brokenOrder]) {
+        await q.add(retryQueueName, { orderId }, { jobId: paymentDeadlineJobId(orderId), attempts: 3, backoff: { type: 'exponential', delay: 20 } });
+      }
+      const flaky = await waitFor(async () => q.getJob(paymentDeadlineJobId(flakyOrder)));
+      await waitFor(async () => flaky.isCompleted(), 5000, 25);
+      expect(attempts.get(flakyOrder)).toBe(3);
+
+      const broken = await waitFor(async () => q.getJob(paymentDeadlineJobId(brokenOrder)));
+      await waitFor(async () => broken.isFailed(), 5000, 25);
+      expect(attempts.get(brokenOrder)).toBe(3);
+    } finally {
+      await worker.close();
+      await q.obliterate({ force: true });
+      await q.close();
+    }
+  });
+});

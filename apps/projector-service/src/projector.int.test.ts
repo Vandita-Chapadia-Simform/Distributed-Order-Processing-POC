@@ -3,7 +3,20 @@ import { publishEvent } from '@dop/streams';
 import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
-import { orderConfirmed, orderPlaced, orderRejected, paymentFailed, paymentSucceeded, stockCommitted, stockReleased, stockReserved } from './fixtures';
+import {
+  latePaymentIgnored,
+  orderConfirmed,
+  orderExpired,
+  orderPlaced,
+  orderRejected,
+  paymentFailed,
+  paymentRefunded,
+  paymentSucceeded,
+  paymentTimedOut,
+  stockCommitted,
+  stockReleased,
+  stockReserved,
+} from './fixtures';
 import { projectorMigrations } from './migrations';
 import { GapError, handleEvent, startProjector, type RunningProjector } from './projection';
 
@@ -132,6 +145,33 @@ describe('GET /orders/:id/timeline', () => {
     const { entries } = orderTimelineSchema.parse((await timeline(id)).json());
     expect(entries.map((e) => [e.version, e.type])).toEqual([[1, 'OrderPlaced'], [2, 'StockReserved'], [3, 'PaymentFailed'], [4, 'StockReleased']]);
     expect(entries[2]).toMatchObject({ actor: { id: 'payment-service' }, payload: { reason: 'card_declined' } });
+  });
+
+  it('shows an order that timed out as Expiring, then Expired, and keeps Expired through a late payment and its refund', async () => {
+    const placed = orderPlaced();
+    const id = placed.streamId;
+    const status = async () => (await get(id)).json().status;
+    for (const event of [placed, stockReserved(id), paymentTimedOut(id)]) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await status()) === 'Expiring');
+
+    for (const event of [stockReleased(id, 4), orderExpired(id, 5)]) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await status()) === 'Expired');
+
+    for (const event of [latePaymentIgnored(id, 6), paymentRefunded(id, 7)]) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await get(id)).json().version === 7);
+    expect(await status()).toBe('Expired');
+
+    const { entries } = orderTimelineSchema.parse((await timeline(id)).json());
+    expect(entries.map((e) => [e.version, e.type])).toEqual([
+      [1, 'OrderPlaced'],
+      [2, 'StockReserved'],
+      [3, 'PaymentTimedOut'],
+      [4, 'StockReleased'],
+      [5, 'OrderExpired'],
+      [6, 'LatePaymentIgnored'],
+      [7, 'PaymentRefunded'],
+    ]);
+    expect(entries[2]).toMatchObject({ actor: { id: 'payment-deadline' } });
   });
 
   it('answers 404 with Retry-After until the projection has caught up, and 400 for a bad id', async () => {

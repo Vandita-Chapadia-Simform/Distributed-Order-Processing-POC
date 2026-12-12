@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import {
   chargePaymentSchema,
   paymentDeclinedReplySchema,
+  paymentRefundedReplySchema,
   paymentRoutingKeys,
+  refundPaymentSchema,
   paymentSucceededReplySchema,
   type ChargePayment,
+  type RefundPayment,
   type SimulationMode,
 } from '@dop/contracts';
 import { connectRabbit, declareTopology, deadLetterQueueName, deleteTopology, publishMessage, systemTopology, type Rabbit } from '@dop/messaging';
@@ -13,6 +16,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { paymentMigrations } from './migrations';
 import { startPayment, type RunningPayment } from './payment';
 import { mockProvider, type ChargeRequest, type PaymentProvider } from './provider';
+
+/** How long a `timeout` charge takes to answer in these tests. */
+const TIMEOUT_REPLY_MS = 400;
 
 let db: TestDb;
 let rabbit: Rabbit;
@@ -24,9 +30,14 @@ const calls: ChargeRequest[] = [];
 const provider: PaymentProvider = {
   charge(request) {
     calls.push(request);
-    return mockProvider().charge(request);
+    return mockProvider({ timeoutReplyMs: TIMEOUT_REPLY_MS }).charge(request);
+  },
+  refund(request) {
+    refunds.push(request);
+    return mockProvider().refund(request);
   },
 };
+const refunds: Parameters<PaymentProvider['refund']>[0][] = [];
 const callsFor = (orderId: string) => calls.filter((c) => c.orderId === orderId);
 
 interface Reply {
@@ -46,7 +57,14 @@ beforeAll(async () => {
     (m) => m && replies.push({ key: m.fields.routingKey, body: JSON.parse(m.content.toString()) }),
     { noAck: true },
   );
-  payment = await startPayment({ pool: db.pool, rabbit: await connectRabbit(testUrls.rabbit), topology: topo, provider, relayPollMs: 20 });
+  payment = await startPayment({
+    pool: db.pool,
+    rabbit: await connectRabbit(testUrls.rabbit),
+    topology: topo,
+    provider,
+    relayPollMs: 20,
+    settlePollMs: 20,
+  });
 });
 afterAll(async () => {
   await payment.stop();
@@ -162,20 +180,142 @@ describe('duplicates', () => {
   });
 });
 
-describe('failures', () => {
-  it('dead-letters a charge in a mode the provider does not support yet, after the retry tiers', async () => {
+describe('a payment that answers late or never', () => {
+  it('replies nothing at first to a timeout charge, then succeeds after the configured delay', async () => {
+    const c = charge('timeout');
+    const sentAt = Date.now();
+    await send(c);
+    await waitFor(async () => (await paymentRows(c.orderId))[0]);
+    expect(await paymentRows(c.orderId)).toMatchObject([{ kind: 'charge', status: 'pending', simulate: 'timeout' }]);
+    expect(repliesTo(c.orderId)).toEqual([]);
+
+    const reply = await replyFor(c.orderId);
+    expect(Date.now() - sentAt).toBeGreaterThanOrEqual(TIMEOUT_REPLY_MS);
+    expect(reply.key).toBe(paymentRoutingKeys.paymentSucceeded);
+    const parsed = paymentSucceededReplySchema.parse(reply.body);
+    expect(parsed).toMatchObject({ orderId: c.orderId, causationId: c.messageId, payload: { amount: 4_999 } });
+    expect(await paymentRows(c.orderId)).toMatchObject([{ payment_id: parsed.payload.paymentId, status: 'succeeded' }]);
+  });
+
+  it('never replies to a hang charge, and does not occupy the consumer', async () => {
     const c = charge('hang');
     await send(c);
+    await waitFor(async () => (await paymentRows(c.orderId))[0]);
+    await settled(); // later charges are still handled
+    await new Promise((r) => setTimeout(r, TIMEOUT_REPLY_MS * 2));
+    expect(repliesTo(c.orderId)).toEqual([]);
+    expect(await paymentRows(c.orderId)).toMatchObject([{ status: 'pending', reply_at: null }]);
+  });
+
+  it('replies once to a timeout charge delivered twice, or resent with a new message id', async () => {
+    const c = charge('timeout');
+    await send(c);
+    await send(c);
+    await send(charge('timeout', { orderId: c.orderId, correlationId: c.orderId }));
+    await replyFor(c.orderId);
+    await settled();
+    await new Promise((r) => setTimeout(r, TIMEOUT_REPLY_MS));
+    expect(callsFor(c.orderId)).toHaveLength(1); // the duplicate is absorbed, and the resent command finds the pending charge
+    expect(repliesTo(c.orderId)).toHaveLength(1);
+    expect(await paymentRows(c.orderId)).toHaveLength(1);
+  });
+});
+
+function refund(orderId: string, paymentId: string, amount = 4_999): RefundPayment {
+  return refundPaymentSchema.parse({
+    messageId: randomUUID(),
+    schemaVersion: 1,
+    type: 'RefundPayment',
+    orderId,
+    correlationId: orderId,
+    causationId: randomUUID(),
+    occurredAt: new Date().toISOString(),
+    actor: { kind: 'system', id: 'order-service' },
+    payload: { paymentId, amount },
+  });
+}
+const sendRefund = (c: RefundPayment) => publishMessage(rabbit.channel, topo.exchanges.commands, paymentRoutingKeys.refundPayment, c);
+
+/** A charged order and the id of its payment. */
+async function chargedOrder() {
+  const c = charge('success');
+  await send(c);
+  const { payload } = paymentSucceededReplySchema.parse((await replyFor(c.orderId)).body);
+  return { orderId: c.orderId, paymentId: payload.paymentId };
+}
+
+describe('refunding', () => {
+  it('refunds a charged payment, replies PaymentRefunded with the payment, and records the refund', async () => {
+    const { orderId, paymentId } = await chargedOrder();
+    const r = refund(orderId, paymentId);
+    await sendRefund(r);
+    const reply = await replyFor(orderId, 2);
+    expect(reply.key).toBe(paymentRoutingKeys.paymentRefunded);
+    expect(paymentRefundedReplySchema.parse(reply.body)).toMatchObject({
+      orderId,
+      causationId: r.messageId,
+      actor: { kind: 'system', id: 'payment-service' },
+      payload: { paymentId },
+    });
+    expect(await paymentRows(orderId)).toMatchObject([
+      { kind: 'charge', status: 'succeeded' },
+      { kind: 'refund', status: 'succeeded', amount: 4_999 },
+    ]);
+    expect(refunds.filter((x) => x.orderId === orderId)).toEqual([{ orderId, paymentId, amount: 4_999 }]);
+  });
+
+  it('refunds a timeout charge that succeeded late', async () => {
+    const c = charge('timeout');
+    await send(c);
+    const { payload } = paymentSucceededReplySchema.parse((await replyFor(c.orderId)).body);
+    await sendRefund(refund(c.orderId, payload.paymentId));
+    expect((await replyFor(c.orderId, 2)).key).toBe(paymentRoutingKeys.paymentRefunded);
+  });
+
+  it('refunds once under a duplicate command, and answers a resent refund without calling the provider again', async () => {
+    const { orderId, paymentId } = await chargedOrder();
+    const r = refund(orderId, paymentId);
+    await sendRefund(r);
+    await sendRefund(r);
+    await sendRefund(refund(orderId, paymentId));
+    await replyFor(orderId, 3);
+    await settled();
+    expect(refunds.filter((x) => x.orderId === orderId)).toHaveLength(1);
+    expect(repliesTo(orderId).map((x) => x.key)).toEqual([
+      paymentRoutingKeys.paymentSucceeded,
+      paymentRoutingKeys.paymentRefunded,
+      paymentRoutingKeys.paymentRefunded,
+    ]);
+    expect((await paymentRows(orderId)).filter((x) => x.kind === 'refund')).toHaveLength(1);
+  });
+
+  it.each([
+    ['an order that was never charged', async () => ({ orderId: randomUUID(), paymentId: randomUUID() })],
+    ['a payment id that is not the order\'s charge', async () => ({ ...(await chargedOrder()), paymentId: randomUUID() })],
+    [
+      'a charge that was declined',
+      async () => {
+        const c = charge('decline');
+        await send(c);
+        await replyFor(c.orderId);
+        return { orderId: c.orderId, paymentId: randomUUID() };
+      },
+    ],
+  ])('dead-letters a refund for %s, replying nothing and refunding nothing', async (_name, setup) => {
+    const { orderId, paymentId } = await setup();
+    const before = repliesTo(orderId).length;
+    const r = refund(orderId, paymentId);
+    await sendRefund(r);
     const dlq = deadLetterQueueName(topo.queues.paymentCommands);
     const dead = await waitFor(async () => {
       for (;;) {
         const m = await rabbit.channel.get(dlq, { noAck: true });
         if (!m) return undefined;
-        if (JSON.parse(m.content.toString()).messageId === c.messageId) return m;
+        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
       }
     }, 5000, 20);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'payment-service', 'x-attempt': 4 });
-    expect(repliesTo(c.orderId)).toEqual([]);
-    expect(await paymentRows(c.orderId)).toEqual([]);
+    expect(repliesTo(orderId)).toHaveLength(before);
+    expect(refunds.filter((x) => x.orderId === orderId)).toEqual([]);
   });
 });

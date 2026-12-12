@@ -106,3 +106,33 @@ export function stockReleased(orderId: string, version = 4): EventEnvelope {
     orderId,
   );
 }
+
+const system = (id: string) => ({ kind: 'system' as const, id });
+
+export function paymentTimedOut(orderId: string, version = 3): EventEnvelope {
+  return orderPlaced(
+    { type: 'PaymentTimedOut', version, occurredAt: '2026-12-13T10:00:30.000Z', payload: { deadlineAt: '2026-12-13T10:00:30.000Z' }, actor: system('payment-deadline') },
+    orderId,
+  );
+}
+
+export function orderExpired(orderId: string, version = 5): EventEnvelope {
+  return orderPlaced(
+    { type: 'OrderExpired', version, occurredAt: '2026-12-13T10:00:32.000Z', payload: { reason: 'payment_timeout' }, actor: system('inventory-service') },
+    orderId,
+  );
+}
+
+export function latePaymentIgnored(orderId: string, version = 6): EventEnvelope {
+  return orderPlaced(
+    { type: 'LatePaymentIgnored', version, occurredAt: '2026-12-13T10:00:45.000Z', payload: { paymentId: randomUUID() }, actor: system('payment-service') },
+    orderId,
+  );
+}
+
+export function paymentRefunded(orderId: string, version = 7): EventEnvelope {
+  return orderPlaced(
+    { type: 'PaymentRefunded', version, occurredAt: '2026-12-13T10:00:46.000Z', payload: { paymentId: randomUUID() }, actor: system('payment-service') },
+    orderId,
+  );
+}

@@ -7,6 +7,8 @@ export const paymentRoutingKeys = {
   chargePayment: 'payment.charge',
   paymentSucceeded: 'payment.succeeded',
   paymentDeclined: 'payment.declined',
+  refundPayment: 'payment.refund',
+  paymentRefunded: 'payment.refunded',
 } as const;
 
 /** The mock provider is asked to behave as the Order requested. */
@@ -24,3 +26,13 @@ export type PaymentSucceededReply = z.infer<typeof paymentSucceededReplySchema>;
 
 export const paymentDeclinedReplySchema = messageSchema('PaymentDeclined', z.object({ reason: z.string().min(1) }));
 export type PaymentDeclinedReply = z.infer<typeof paymentDeclinedReplySchema>;
+
+/** Give the money of a charge back: the Order was not waiting for it any more. */
+export const refundPaymentSchema = messageSchema(
+  'RefundPayment',
+  z.object({ paymentId: z.uuid(), amount: z.number().int().nonnegative() }),
+);
+export type RefundPayment = z.infer<typeof refundPaymentSchema>;
+
+export const paymentRefundedReplySchema = messageSchema('PaymentRefunded', z.object({ paymentId: z.uuid() }));
+export type PaymentRefundedReply = z.infer<typeof paymentRefundedReplySchema>;
