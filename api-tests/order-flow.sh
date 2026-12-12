@@ -113,21 +113,21 @@ check_mail "$soldout" "could not be placed" "out-of-stock email was sent"
 cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d '{"lines":[{"sku":"SKU-GADGET","qty":9}]}' --name "same key with a different request is rejected" --status 422 --jq '.error == "idempotency_key_reused"'
 cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unknown order is 404" --status 404
 
-# Poison message: a command that cannot be read goes straight to the DLQ, untried, with its failure context.
-poison_id="poison-$(date +%s%N)"
-poison_body=$(jq -cn --arg id "$poison_id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
-published=$(jq -cn --arg p "$poison_body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
+# Unreadable message: a command that can never be processed goes straight to the DLQ, untried, with its failure context.
+unreadable_id="unreadable-$(date +%s%N)"
+unreadable_body=$(jq -cn --arg id "$unreadable_id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
+published=$(jq -cn --arg p "$unreadable_body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
   | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/%2F/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
-if [ "$published" = true ]; then echo "PASS  poison command published to the commands exchange"; else echo "FAIL  poison command was not routed"; fail=1; fi
+if [ "$published" = true ]; then echo "PASS  unreadable command published to the commands exchange"; else echo "FAIL  unreadable command was not routed"; fail=1; fi
 dead=""
 for _ in $(seq 1 40); do
   dead=$(curl -s -u guest:guest -X POST "$RABBIT_API/queues/%2F/inventory.commands.dlq/get" -H 'Content-Type: application/json' \
-    -d '{"count":100,"ackmode":"ack_requeue_true","encoding":"auto"}' | jq -c --arg id "$poison_id" '[.[] | select(.payload | contains($id))][0] // empty')
+    -d '{"count":100,"ackmode":"ack_requeue_true","encoding":"auto"}' | jq -c --arg id "$unreadable_id" '[.[] | select(.payload | contains($id))][0] // empty')
   [ -n "$dead" ] && break
   sleep 0.25
 done
 if [ -n "$dead" ] && jq -e '.properties.headers["x-attempt"] == 1 and .properties.headers["x-failed-service"] == "inventory-service" and (.properties.headers["x-failure-reason"] | startswith("unknown message type")) and (.properties.headers["x-failed-at"] != null)' <<<"$dead" >/dev/null; then
-  echo "PASS  poison command went straight to the DLQ with its failure reason, time, service and attempt count"
-else echo "FAIL  poison command did not reach inventory.commands.dlq as expected: $dead"; fail=1; fi
+  echo "PASS  unreadable command went straight to the DLQ with its failure reason, time, service and attempt count"
+else echo "FAIL  unreadable command did not reach inventory.commands.dlq as expected: $dead"; fail=1; fi
 
 exit $fail

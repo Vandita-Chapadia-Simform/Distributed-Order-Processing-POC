@@ -308,7 +308,7 @@ sequenceDiagram
 
 A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
 
-A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (slice #10).
+A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (the operator replay is the ops-api slice, #11).
 
 ## 5. Event catalogue
 
@@ -367,13 +367,13 @@ Delays are env-configurable. Demo defaults are short; production-style values ar
 
 | Queue / job | Attempts | Backoff (demo / production-style) | Lands in DLQ when | Replay |
 |---|---|---|---|---|
-| `inventory.commands` | 1 + 3 retries | 2s, 10s, 30s / 5s, 30s, 2m (TTL queues `.retry.1-3`) | handler fails after the 3rd retry, or message is poison (schema invalid, unknown type; skips retries) | ops-api republishes to the original work queue with `x-replay-count + 1`; refuse above 5 |
+| `inventory.commands` | 1 + 3 retries | 2s, 10s, 30s / 5s, 30s, 2m (TTL queues `.retry.1-3`) | handler fails after the 3rd retry, or the message can never be read (not JSON, schema invalid, unknown type, unsupported `schemaVersion`; skips retries) | ops-api republishes to the original work queue with `x-replay-count + 1`; refuse above 5 |
 | `payment.commands` | same | same | same | same |
 | `order.replies` | same | same | same | same |
-| BullMQ `send-email` | 5 | exponential from `EMAIL_BACKOFF_MS` (default 1s), jitter 0.5 | attempts exhausted (stays in failed set) | ops-api `job.retry()`; counts toward the cap of 5 |
-| BullMQ `payment-deadline` | 3 | exponential from 1s | attempts exhausted | `job.retry()` |
+| BullMQ `send-email` | 5 | exponential from `EMAIL_BACKOFF_MS` (default 1s), jitter 0.5 | attempts exhausted, or a job that cannot be read (`UnrecoverableError`, no retry); stays in the failed set | ops-api `job.retry()`; counts toward the cap of 5 |
+| BullMQ `payment-deadline` | 3 | exponential from 1s | attempts exhausted, or a job that cannot be read (`UnrecoverableError`, no retry) | `job.retry()` |
 
-Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`. `x-attempt` tracks the tier; the broker's `x-death` is not relied on.
+Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`, `x-original-queue`, and `x-attempt` (the attempt count). `x-attempt` is the number of failures so far (1 for a message that fails for good on its first delivery, 4 after three retries); the broker's `x-death` is not relied on.
 
 Non-retryable (go straight to the DLQ, with `x-attempt` 1 and no wait in a retry tier): a body that is not JSON, a Zod validation failure, an unknown message type, an unsupported `schemaVersion` (only version 1 is read). A consumer reads a message with `parseMessage`, which throws `NonRetryableError` for these; a handler may throw it for any other failure that trying again cannot fix. The schema version is checked before the shape, so a message from a newer producer is reported as unsupported, not as invalid. Business outcomes (out of stock, declined) are normal replies, never failures.
 
@@ -430,7 +430,7 @@ CONTEXT.md
 **Integration (Testcontainers: Postgres, RabbitMQ, Redis, Mailpit):**
 - event-store append and `expectedVersion` conflict
 - outbox relay, including crash between publish and mark
-- RabbitMQ retry tiers and DLQ with millisecond TTLs, poison to DLQ, failure headers
+- RabbitMQ retry tiers and DLQ with millisecond TTLs, unreadable messages straight to the DLQ, failure headers
 - inbox dedupe under duplicate delivery
 - projector against a real Stream: replay from `0`, duplicate, gap, rebuild
 - BullMQ `send-email` against Mailpit, including Mailpit down
@@ -471,7 +471,8 @@ Snapshots; event upcasting and schema versioning beyond the `schemaVersion` fiel
 6. **Dual write to Redis for the `schedule` destination** (deadline job) is outside the Postgres transaction; mitigated by an idempotent `jobId` and at-least-once relay.
 7. **Compensation ordering** (refund then release, one at a time) makes cancel slower than parallel compensation; chosen for the one-outstanding-command invariant.
 8. **Poison replay loops** are bounded only by the cap of 5.
-9. **Process-manager decision must be pure and deterministic,** or at-least-once reply handling can double-emit commands; the version check and outbox dedupe are the safety net.
+9. **No Stream DLQ:** an event a Stream consumer (projector, notification) cannot read is retried in place and blocks its group, and these consumers do not check `schemaVersion`. RabbitMQ consumers and BullMQ workers send unreadable messages straight to their DLQ or failed set; the Stream equivalent is an open extension.
+10. **Process-manager decision must be pure and deterministic,** or at-least-once reply handling can double-emit commands; the version check and outbox dedupe are the safety net.
 
 **Open questions for review**
 1. ADR-0004 adds a third outbox destination, `schedule`, for the payment deadline job; you approved `stream` and `rabbit` only. Confirm, or move scheduling into the saga handler (non-atomic) instead.

@@ -328,7 +328,7 @@ describe('consumeQueue', () => {
       retryDelaysMs: DELAYS,
       handler: async (_m, info) => {
         attempts.push(info.attempt);
-        throw info.attempt < 2 ? new Error('transient') : new NonRetryableError('now it is poison');
+        throw info.attempt < 2 ? new Error('transient') : new NonRetryableError('cannot be fixed by waiting');
       },
     });
     await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
@@ -337,6 +337,6 @@ describe('consumeQueue', () => {
 
     expect(attempts).toEqual([0, 1, 2]);
     const [dead] = await drain(deadLetterQueueName(work));
-    expect(dead!.properties.headers).toMatchObject({ 'x-attempt': 3, 'x-failure-reason': 'now it is poison' });
+    expect(dead!.properties.headers).toMatchObject({ 'x-attempt': 3, 'x-failure-reason': 'cannot be fixed by waiting' });
   });
 });

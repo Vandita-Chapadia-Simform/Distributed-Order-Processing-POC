@@ -208,9 +208,6 @@ export class NonRetryableError extends Error {
   }
 }
 
-/** The schema versions a consumer can read. */
-export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [EVENT_SCHEMA_VERSION];
-
 /** What parseMessage needs from a Zod schema, without depending on Zod. */
 export interface MessageSchema<T> {
   safeParse(value: unknown): { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } };
@@ -223,7 +220,7 @@ export interface MessageSchema<T> {
 export function parseMessage<T>(schema: MessageSchema<T>, raw: unknown): T {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NonRetryableError('invalid message: not an object');
   const { schemaVersion, type } = raw as { schemaVersion?: unknown; type?: unknown };
-  if (typeof schemaVersion === 'number' && !SUPPORTED_SCHEMA_VERSIONS.includes(schemaVersion)) {
+  if (typeof schemaVersion === 'number' && schemaVersion !== EVENT_SCHEMA_VERSION) {
     throw new NonRetryableError(`unsupported schemaVersion ${schemaVersion}`);
   }
   const result = schema.safeParse(raw);

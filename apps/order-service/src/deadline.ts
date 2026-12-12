@@ -6,7 +6,7 @@ import {
 } from '@dop/contracts';
 import { withTransaction, type Pool } from '@dop/db';
 import type { Publisher } from '@dop/outbox';
-import { Queue, Worker, type ConnectionOptions } from 'bullmq';
+import { Queue, UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import { enqueueSagaCommands } from './commands';
 import type { Catalogue } from './domain/catalogue';
 import { decide, fold, type OrderEvent } from './domain/order';
@@ -92,7 +92,10 @@ export function startDeadlineWorker({ connection, prefix, handler }: DeadlineWor
   return new Worker<PaymentDeadlineJob>(
     PAYMENT_DEADLINE_QUEUE,
     async (job) => {
-      const data = paymentDeadlineJobSchema.parse(job.data);
+      const parsed = paymentDeadlineJobSchema.safeParse(job.data);
+      // A job nobody can read is not retried: waiting will not mend it, so it goes straight to the failed set.
+      if (!parsed.success) throw new UnrecoverableError(`invalid payment-deadline job: ${parsed.error.message}`);
+      const data = parsed.data;
       const deadlineAt = new Date(job.timestamp + (job.opts.delay ?? 0)).toISOString();
       await handler(data, { deadlineAt, jobId: job.id ?? paymentDeadlineJobId(data.orderId) });
     },

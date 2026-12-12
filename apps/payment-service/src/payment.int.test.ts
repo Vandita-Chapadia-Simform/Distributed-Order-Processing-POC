@@ -11,7 +11,7 @@ import {
   type SimulationMode,
 } from '@dop/contracts';
 import { connectRabbit, declareTopology, deadLetterQueueName, deleteTopology, publishMessage, retryQueueName, systemTopology, type Rabbit } from '@dop/messaging';
-import { createTestDb, testPrefix, testUrls, waitFor, type TestDb } from '@dop/testing';
+import { createTestDb, waitForDeadLetter, testPrefix, testUrls, waitFor, type TestDb } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { paymentMigrations } from './migrations';
 import { startPayment, type RunningPayment } from './payment';
@@ -316,14 +316,7 @@ describe('refunding', () => {
     const before = repliesTo(orderId).length;
     const r = refund(orderId, paymentId);
     await sendRefund(r);
-    const dlq = deadLetterQueueName(topo.queues.paymentCommands);
-    const dead = await waitFor(async () => {
-      for (;;) {
-        const m = await rabbit.channel.get(dlq, { noAck: true });
-        if (!m) return undefined;
-        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
-      }
-    }, 5000, 20);
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.paymentCommands), r.messageId);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'payment-service', 'x-attempt': 4 });
     expect(repliesTo(orderId)).toHaveLength(before);
     expect(refunds.filter((x) => x.orderId === orderId)).toEqual([]);
@@ -342,14 +335,7 @@ describe('messages it cannot read', () => {
     const bad = make(c) as ChargePayment;
     await publishMessage(rabbit.channel, topo.exchanges.commands, paymentRoutingKeys.chargePayment, bad);
 
-    const dlq = deadLetterQueueName(topo.queues.paymentCommands);
-    const dead = await waitFor(async () => {
-      for (;;) {
-        const m = await rabbit.channel.get(dlq, { noAck: true });
-        if (!m) return undefined;
-        if (JSON.parse(m.content.toString()).messageId === c.messageId) return m;
-      }
-    }, 5000, 20);
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.paymentCommands), c.messageId);
     expect(dead.properties.headers).toMatchObject({
       'x-attempt': 1,
       'x-failed-service': 'payment-service',

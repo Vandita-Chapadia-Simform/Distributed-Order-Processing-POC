@@ -165,3 +165,28 @@ describe('retrying a deadline job', () => {
     }
   });
 });
+
+describe('a deadline job that cannot be read', () => {
+  it('is not retried: it goes to the failed set after one attempt, and the handler never runs', async () => {
+    const prefix = `bull.${randomUUID().slice(0, 8)}`;
+    const q = createDeadlineQueue({ connection: bull, prefix });
+    let calls = 0;
+    const handler = (async () => {
+      calls++;
+    }) as unknown as ReturnType<typeof createDeadlineHandler>;
+    const worker = startDeadlineWorker({ connection: bull, prefix, handler });
+    try {
+      const id = paymentDeadlineJobId('unreadable');
+      await q.add(PAYMENT_DEADLINE_QUEUE, { orderId: 'not-a-uuid' }, { jobId: id, attempts: 3, backoff: { type: 'exponential', delay: 10 } });
+      await waitFor(async () => (await (await q.getJob(id))?.isFailed()) === true, 5000, 25);
+      const job = (await q.getJob(id))!; // read again: the job as it is now it has failed
+      expect(job.attemptsMade).toBe(1);
+      expect(job.failedReason).toBeTruthy();
+      expect(calls).toBe(0);
+    } finally {
+      await worker.close();
+      await q.obliterate({ force: true });
+      await q.close();
+    }
+  });
+});
