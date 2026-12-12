@@ -107,6 +107,22 @@ describe('reserving stock', () => {
     expect(await stockOf('SKU-GADGET')).toEqual(before);
   });
 
+  it('adds up repeated lines of the same SKU instead of reserving each against the full stock', async () => {
+    const before = await stockOf('SKU-WIDGET');
+    const small = command([{ sku: 'SKU-WIDGET', qty: 2 }, { sku: 'SKU-WIDGET', qty: 3 }]);
+    await send(small);
+    expect((await replyFor(small.orderId)).key).toBe(routingKeys.stockReserved);
+    expect((await stockOf('SKU-WIDGET')).reserved).toBe(before.reserved + 5);
+
+    const tooMany = command([{ sku: 'SKU-WIDGET', qty: 60 }, { sku: 'SKU-WIDGET', qty: 60 }]);
+    await send(tooMany);
+    const reply = await replyFor(tooMany.orderId);
+    expect(reply.key).toBe(routingKeys.outOfStock); // not a constraint failure ending in the DLQ
+    expect(outOfStockReplySchema.parse(reply.body).payload.missingLines).toEqual([
+      { sku: 'SKU-WIDGET', requested: 120, available: before.on_hand - before.reserved - 5 },
+    ]);
+  });
+
   it('treats a SKU unknown to inventory as having nothing available', async () => {
     const c = command([{ sku: 'SKU-UNHEARD-OF', qty: 1 }]);
     await send(c);

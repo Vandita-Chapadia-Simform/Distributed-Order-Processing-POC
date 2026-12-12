@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { testPrefix, testUrls, waitFor } from '@dop/testing';
-import type { GetMessage } from 'amqplib';
+import type { ConfirmChannel, GetMessage } from 'amqplib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   connectRabbit,
@@ -138,6 +138,61 @@ describe('consumeQueue', () => {
       'x-original-queue': work,
     });
     expect(Date.parse(dead!.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('waits for an in-flight handler to finish before stop() resolves', async () => {
+    let started = false;
+    let finished = false;
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'svc',
+      retryDelaysMs: DELAYS,
+      handler: async () => {
+        started = true;
+        await new Promise((r) => setTimeout(r, 200));
+        finished = true;
+      },
+    });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await waitFor(async () => started, 2000, 5);
+    await consumer.stop();
+    expect(finished).toBe(true);
+    expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('does not reroute a message whose handler succeeded when the ack itself fails; the broker redelivers it', async () => {
+    let ackFailures = 0;
+    const flaky = new Proxy(rabbit.channel, {
+      get(target, prop) {
+        if (prop === 'ack') {
+          return (m: unknown) => {
+            if (ackFailures++ === 0) throw new Error('channel closed');
+            return (target.ack as (x: unknown) => void)(m);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as ConfirmChannel;
+    const attempts: number[] = [];
+    const errors: unknown[] = [];
+    const consumer = await consumeQueue({
+      channel: flaky,
+      queue: work,
+      service: 'svc',
+      retryDelaysMs: DELAYS,
+      redeliveryDelayMs: 20,
+      onError: (e) => errors.push(e),
+      handler: async (_m, info) => void attempts.push(info.attempt),
+    });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await waitFor(async () => attempts.length === 2, 3000, 10);
+    await consumer.stop();
+    expect(attempts).toEqual([0, 0]); // redelivered as a fresh attempt, never sent to a retry tier
+    expect(errors).toHaveLength(1);
+    for (const tier of [1, 2, 3]) expect((await rabbit.channel.checkQueue(retryQueueName(work, tier))).messageCount).toBe(0);
     expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
   });
 

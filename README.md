@@ -25,6 +25,8 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 | Redis (AOF on) | localhost:6379 |
 | Mailpit | SMTP localhost:1025, UI localhost:8025 |
 
+Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECONDITION_FAILED`: RabbitMQ will not redeclare a queue with a different TTL. Delete the `*.retry.*` queues (management UI) or recreate the broker volume first.
+
 ## Checks
 
 ```bash

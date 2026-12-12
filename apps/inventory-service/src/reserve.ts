@@ -46,7 +46,10 @@ export async function reserveStock(client: PoolClient, command: ReserveStock): P
     return;
   }
 
-  const lines = [...command.payload.lines].sort((a, b) => a.sku.localeCompare(b.sku));
+  // Repeated lines of one SKU are one demand: reserving each against the full stock would over-reserve.
+  const qtyBySku = new Map<string, number>();
+  for (const { sku, qty } of command.payload.lines) qtyBySku.set(sku, (qtyBySku.get(sku) ?? 0) + qty);
+  const lines = [...qtyBySku].map(([sku, qty]) => ({ sku, qty })).sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0));
   const stock = await client.query<{ sku: string; on_hand: number; reserved: number }>(
     'SELECT sku, on_hand, reserved FROM stock WHERE sku = ANY($1) ORDER BY sku FOR UPDATE',
     [lines.map((l) => l.sku)],

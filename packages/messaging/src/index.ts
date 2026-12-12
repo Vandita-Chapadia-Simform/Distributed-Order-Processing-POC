@@ -150,6 +150,9 @@ export interface ConsumeQueueOptions {
   retryDelaysMs: number[];
   handler: (message: unknown, info: DeliveryInfo) => Promise<void>;
   prefetch?: number;
+  /** Pause before a message the channel could not settle is handed back to the broker. */
+  redeliveryDelayMs?: number;
+  onError?: (err: unknown) => void;
 }
 
 export interface RunningConsumer {
@@ -162,7 +165,7 @@ export interface RunningConsumer {
  * a message is acknowledged only after its retry or dead-letter copy is safely published.
  */
 export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningConsumer> {
-  const { channel: ch, queue, service, retryDelaysMs, handler, prefetch = 1 } = opts;
+  const { channel: ch, queue, service, retryDelaysMs, handler, prefetch = 1, redeliveryDelayMs = 1000, onError } = opts;
   await ch.prefetch(prefetch);
 
   async function reroute(msg: ConsumeMessage, attempt: number, err: unknown) {
@@ -185,24 +188,42 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
     }
   }
 
+  /**
+   * Settle one delivery. The handler's outcome decides the route; acking is separate, so an
+   * ack that fails after a successful handler never turns into a retry copy: the broker
+   * redelivers the unacknowledged message itself.
+   */
+  async function settle(msg: ConsumeMessage): Promise<void> {
+    const attempt = Number(msg.properties.headers?.['x-attempt'] ?? 0);
+    let failure: { err: unknown } | undefined;
+    try {
+      await handler(JSON.parse(msg.content.toString()), { attempt });
+    } catch (err) {
+      failure = { err };
+    }
+    try {
+      if (failure) await reroute(msg, attempt, failure.err);
+      ch.ack(msg);
+    } catch (err) {
+      // The channel is gone or the broker refused the retry/dead-letter copy: hand the message
+      // back after a pause, so a persistent fault cannot spin this loop.
+      onError?.(err);
+      await new Promise((r) => setTimeout(r, redeliveryDelayMs));
+      try {
+        ch.nack(msg, false, true);
+      } catch {
+        // Channel closed: the broker requeues unacknowledged messages by itself.
+      }
+    }
+  }
+
+  const inFlight = new Set<Promise<void>>();
   const { consumerTag } = await ch.consume(
     queue,
     (msg) => {
       if (!msg) return;
-      const attempt = Number(msg.properties.headers?.['x-attempt'] ?? 0);
-      void (async () => {
-        try {
-          await handler(JSON.parse(msg.content.toString()), { attempt });
-          ch.ack(msg);
-        } catch (err) {
-          try {
-            await reroute(msg, attempt, err);
-            ch.ack(msg);
-          } catch {
-            ch.nack(msg, false, true); // could not park it: give it back to the broker
-          }
-        }
-      })();
+      const done = settle(msg).finally(() => inFlight.delete(done));
+      inFlight.add(done);
     },
     { noAck: false },
   );
@@ -210,6 +231,7 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
   return {
     async stop() {
       await ch.cancel(consumerTag).catch(() => undefined);
+      await Promise.allSettled([...inFlight]);
     },
   };
 }
