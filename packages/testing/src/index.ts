@@ -10,8 +10,17 @@ export const testUrls = {
     process.env.TEST_PROJECTIONS_DATABASE_URL ?? 'postgres://projector_svc:projector_svc@localhost:5433/projections',
   inventory: process.env.TEST_INVENTORY_DATABASE_URL ?? 'postgres://inventory_svc:inventory_svc@localhost:5433/inventory',
   payments: process.env.TEST_PAYMENTS_DATABASE_URL ?? 'postgres://payments_svc:payments_svc@localhost:5433/payments',
+  notifications:
+    process.env.TEST_NOTIFICATIONS_DATABASE_URL ?? 'postgres://notifications_svc:notifications_svc@localhost:5433/notifications',
   redis: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
   rabbit: process.env.TEST_RABBIT_URL ?? 'amqp://guest:guest@localhost:5672',
+};
+
+/** Mailpit on the Compose infrastructure: SMTP to send, HTTP API to read what arrived. */
+export const testMailpit = {
+  smtpHost: process.env.TEST_MAILPIT_SMTP_HOST ?? 'localhost',
+  smtpPort: Number(process.env.TEST_MAILPIT_SMTP_PORT ?? 1025),
+  api: process.env.TEST_MAILPIT_API_URL ?? 'http://localhost:8025',
 };
 
 /** A name prefix unique to one test file, so exchanges and queues never collide. */

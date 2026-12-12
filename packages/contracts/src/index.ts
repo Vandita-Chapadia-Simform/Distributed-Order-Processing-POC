@@ -11,5 +11,6 @@ export * from './actor';
 export * from './envelope';
 export * from './inventory';
 export * from './message';
+export * from './notification';
 export * from './orders';
 export * from './payment';

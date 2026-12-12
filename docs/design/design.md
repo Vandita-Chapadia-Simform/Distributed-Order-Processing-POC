@@ -41,9 +41,10 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 
 ### notification-service
 - **Responsibility:** turn selected order events into emails.
-- **Owned data:** `notifications` DB: `inbox`, `email_log`.
-- **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`.
-- **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it.
+- **Owned data:** `notifications` DB: `inbox`, `order_contacts(order_id, customer_id)`, `email_log(event_id, order_id, template, recipient, status, attempts, last_error, ...)`.
+- **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`. It also reads `OrderPlaced`, only to remember whose order it is: the events that end an order do not carry the customer. The consumer is a single reader of an ordered stream, so `OrderPlaced` is always seen first; an order it never saw is logged `skipped` rather than blocking every email behind it.
+- **Recipient:** the POC keeps no addresses; the customer id becomes `<customer>@customers.example.test`.
+- **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it. The inbox row, the `email_log` row and the job are written together (the job is added before the commit, so a failed add rolls the inbox row back and the retry sends it; a lost commit re-adds the same job id, which BullMQ ignores). `email_log.status` runs `queued`, `retrying`, `sent`, `failed` or `skipped` (no recipient known). The worker records `sent` with an upsert, because it can finish before the handler that added the job has committed its row, and a late failure never overwrites `sent`. A job whose mail already went out is not sent again if it runs again; a crash between the send and that write can still send twice, which is the at-least-once cost. A job that fails with the provider down carries the connection error as its failed reason.
 
 ### projector-service (query side)
 - **Responsibility:** build read models and serve GETs.
@@ -273,18 +274,17 @@ sequenceDiagram
   participant Op as operator
   participant OPS as ops-api
   STR->>N: OrderConfirmed (eventId E)
-  N->>N: inbox(E) insert, ok
-  N->>BQ: add job {jobId: E}
+  N->>N: one transaction: inbox(E), email_log, then add job {jobId: E}, then commit
   BQ->>M: SMTP send
   M--xBQ: connection refused (docker compose stop mailpit)
-  loop attempts 1..5, exponential 1s base + jitter
+  loop attempts 1..5, exponential EMAIL_BACKOFF_MS base (1s default) + jitter
     BQ->>M: retry
     M--xBQ: refused
   end
   Note over BQ: job moves to failed set; order unaffected
   Op->>M: docker compose start mailpit
   Op->>OPS: replay failed job
-  OPS->>BQ: job.retry()
+  OPS->>BQ: job.retry() with resetAttemptsMade, for a fresh run of 5 attempts
   BQ->>M: SMTP send ok
 ```
 
@@ -322,7 +322,7 @@ Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `ty
 
 | Event | Consumers | Payload fields |
 |---|---|---|
-| OrderPlaced | projector | lines[{sku,qty,unitPriceCents}], totalCents, simulate, customerId |
+| OrderPlaced | projector, notification (remembers the customer only) | lines[{sku,qty,unitPriceCents}], totalCents, simulate, customerId |
 | StockReserved | projector | reservationId |
 | OrderRejected | projector, notification | reason, missingLines[] |
 | PaymentSucceeded | projector | paymentId, amount |
@@ -359,7 +359,7 @@ Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `ty
 | Job | Queue | Producer | Consumer | Data |
 |---|---|---|---|---|
 | payment-deadline | `payment-deadline` (delay 30s, `jobId = deadline-{orderId}` (BullMQ rejects `:` in ids)) | order-service relay (`schedule` destination) | order-service | orderId |
-| send-email | `send-email` (`jobId = eventId`) | notification-service | notification-service | to, template, orderId |
+| send-email | `send-email` (`jobId = eventId`) | notification-service | notification-service | to, template, orderId, params (the facts the template fills in) |
 
 ## 6. Retry and DLQ policy
 
@@ -370,7 +370,7 @@ Delays are env-configurable. Demo defaults are short; production-style values ar
 | `inventory.commands` | 1 + 3 retries | 2s, 10s, 30s / 5s, 30s, 2m (TTL queues `.retry.1-3`) | handler fails after the 3rd retry, or message is poison (schema invalid, unknown type; skips retries) | ops-api republishes to the original work queue with `x-replay-count + 1`; refuse above 5 |
 | `payment.commands` | same | same | same | same |
 | `order.replies` | same | same | same | same |
-| BullMQ `send-email` | 5 | exponential from 1s, with jitter | attempts exhausted (stays in failed set) | ops-api `job.retry()`; counts toward the cap of 5 |
+| BullMQ `send-email` | 5 | exponential from `EMAIL_BACKOFF_MS` (default 1s), jitter 0.5 | attempts exhausted (stays in failed set) | ops-api `job.retry()`; counts toward the cap of 5 |
 | BullMQ `payment-deadline` | 3 | exponential from 1s | attempts exhausted | `job.retry()` |
 
 Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`. `x-attempt` tracks the tier; the broker's `x-death` is not relied on.
