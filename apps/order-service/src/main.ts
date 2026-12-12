@@ -1,7 +1,7 @@
 import { ORDER_EVENTS_STREAM } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
-import { createRelay } from '@dop/outbox';
+import { connectRabbit, parseRetryDelays, systemTopology } from '@dop/messaging';
 import { publishEvent } from '@dop/streams';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
@@ -9,6 +9,7 @@ import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
 import { orderMigrations } from './migrations';
 import { createPlaceOrder } from './place-order';
+import { startOrderRuntime } from './runtime';
 
 const config = loadConfig(
   z.object({
@@ -16,9 +17,17 @@ const config = loadConfig(
     HOST: z.string().default('0.0.0.0'),
     DATABASE_URL: z.string().min(1),
     REDIS_URL: z.string().min(1),
+    AMQP_URL: z.string().min(1),
+    RETRY_DELAYS_MS: z.string().optional(),
     OUTBOX_POLL_MS: z.coerce.number().int().positive().default(200),
   }),
 );
+
+/** Without RabbitMQ this service can neither consume nor publish: exit so the orchestrator restarts it. */
+const exitOnLostBroker = (err: Error) => {
+  console.error('lost RabbitMQ, exiting:', err);
+  process.exit(1);
+};
 
 const pool = createPool(config.DATABASE_URL);
 const redis = new Redis(config.REDIS_URL);
@@ -26,21 +35,21 @@ const redis = new Redis(config.REDIS_URL);
 const applied = await migrate(pool, orderMigrations());
 if (applied.length > 0) console.log(`order-service applied migrations: ${applied.join(', ')}`);
 
-// Exactly one relay per service: a second instance would break per-stream ordering.
-const relay = createRelay({
+const runtime = await startOrderRuntime({
   pool,
-  pollMs: config.OUTBOX_POLL_MS,
-  publishers: {
-    stream: (row) => publishEvent(redis, ORDER_EVENTS_STREAM, row.message as Parameters<typeof publishEvent>[2]).then(() => undefined),
-  },
-  onError: (err) => console.error('outbox relay error:', err),
+  rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
+  topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
+  streamPublisher: (row) =>
+    publishEvent(redis, ORDER_EVENTS_STREAM, row.message as Parameters<typeof publishEvent>[2]).then(() => undefined),
+  relayPollMs: config.OUTBOX_POLL_MS,
+  onError: (err) => console.error('order runtime error:', err),
+  onLost: exitOnLostBroker,
 });
-relay.start();
 
 const app = buildApp({ serviceName: 'order-service', placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }) });
 
 const shutdown = async () => {
-  await relay.stop();
+  await runtime.stop();
   await app.close();
   await pool.end();
   redis.disconnect();

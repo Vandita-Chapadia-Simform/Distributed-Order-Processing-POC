@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { seedCatalogue } from './catalogue';
-import { DomainError, decide, evolve, fold, type PlaceOrder } from './order';
+import { DomainError, decide, evolve, fold, type OrderCommand, type OrderEvent, type OrderPlaced, type PlaceOrder } from './order';
 
 const place = (over: Partial<PlaceOrder> = {}): PlaceOrder => ({
   type: 'PlaceOrder',
@@ -41,11 +41,12 @@ describe('Order aggregate: placing an order', () => {
       place({ lines: [{ sku: 'SKU-WIDGET', qty: 1 }, { sku: 'SKU-GADGET', qty: 2 }, { sku: 'SKU-WIDGET', qty: 2 }] }),
       seedCatalogue,
     );
-    expect(event!.payload.lines).toEqual([
+    const { payload } = event as OrderPlaced;
+    expect(payload.lines).toEqual([
       { sku: 'SKU-WIDGET', qty: 3, unitPriceCents: seedCatalogue['SKU-WIDGET'] },
       { sku: 'SKU-GADGET', qty: 2, unitPriceCents: seedCatalogue['SKU-GADGET'] },
     ]);
-    expect(event!.payload.totalCents).toBe(3 * seedCatalogue['SKU-WIDGET']! + 2 * seedCatalogue['SKU-GADGET']!);
+    expect(payload.totalCents).toBe(3 * seedCatalogue['SKU-WIDGET']! + 2 * seedCatalogue['SKU-GADGET']!);
   });
 
   it('rejects an unknown SKU', () => {
@@ -78,5 +79,41 @@ describe('seed catalogue', () => {
       expect(Number.isInteger(seedCatalogue[sku])).toBe(true);
       expect(seedCatalogue[sku]).toBeGreaterThan(0);
     }
+  });
+});
+
+const ORDER_ID = '11111111-1111-4111-8111-111111111111';
+const RESERVATION = '22222222-2222-4222-8222-222222222222';
+const placed = () => decide(null, place(), seedCatalogue);
+const reserved: OrderCommand = { type: 'RecordStockReserved', reservationId: RESERVATION };
+const outOfStock: OrderCommand = { type: 'RecordOutOfStock', missingLines: [{ sku: 'SKU-SOLDOUT', requested: 1, available: 0 }] };
+
+describe('Order aggregate: stock reservation outcome', () => {
+  it('moves Placed to StockReserved when the stock is reserved', () => {
+    const state = fold(ORDER_ID, placed());
+    const events = decide(state, reserved, seedCatalogue);
+    expect(events).toEqual([{ type: 'StockReserved', payload: { reservationId: RESERVATION } }]);
+    const next = fold(ORDER_ID, [...placed(), ...events]);
+    expect(next).toMatchObject({ status: 'StockReserved', reservationId: RESERVATION, version: 2 });
+  });
+
+  it('moves Placed to Rejected when stock is short, recording the missing lines', () => {
+    const events = decide(fold(ORDER_ID, placed()), outOfStock, seedCatalogue);
+    expect(events).toEqual([
+      { type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: [{ sku: 'SKU-SOLDOUT', requested: 1, available: 0 }] } },
+    ]);
+    expect(fold(ORDER_ID, [...placed(), ...events])).toMatchObject({ status: 'Rejected', version: 2 });
+  });
+
+  it.each([
+    ['a duplicate reserved reply', [...placed(), { type: 'StockReserved', payload: { reservationId: RESERVATION } } as OrderEvent], reserved],
+    ['a late out-of-stock reply after the stock was reserved', [...placed(), { type: 'StockReserved', payload: { reservationId: RESERVATION } } as OrderEvent], outOfStock],
+    ['a late reserved reply after rejection', [...placed(), ...decide(fold(ORDER_ID, placed()), outOfStock, seedCatalogue)], reserved],
+  ])('records nothing for %s', (_name, history, command) => {
+    expect(decide(fold(ORDER_ID, history), command, seedCatalogue)).toEqual([]);
+  });
+
+  it('refuses a reply for an order that does not exist', () => {
+    expect(() => decide(null, reserved, seedCatalogue)).toThrowError(expect.objectContaining({ code: 'order_not_found' }));
   });
 });

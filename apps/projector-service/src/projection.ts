@@ -24,6 +24,10 @@ export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): 
         version: event.version,
       };
     }
+    case 'StockReserved':
+      return summary && { ...summary, status: 'StockReserved', version: event.version };
+    case 'OrderRejected':
+      return summary && { ...summary, status: 'Rejected', version: event.version };
     default:
       // Not a fact this read model cares about yet: keep it, but advance the version.
       return summary ? { ...summary, version: event.version } : summary;
@@ -40,7 +44,7 @@ export class GapError extends HaltConsumer {
 
 interface SummaryRow {
   order_id: string;
-  status: string;
+  status: OrderSummary['status'];
   customer_id: string;
   total_cents: number;
   lines: OrderSummary['lines'];

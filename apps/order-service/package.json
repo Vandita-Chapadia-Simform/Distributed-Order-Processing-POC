@@ -12,6 +12,7 @@
     "@dop/config": "workspace:*",
     "@dop/contracts": "workspace:*",
     "@dop/db": "workspace:*",
+    "@dop/messaging": "workspace:*",
     "@dop/outbox": "workspace:*",
     "@dop/streams": "workspace:*",
     "fastify": "^5.12.9",
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@dop/testing": "workspace:*",
+    "@types/amqplib": "^2.2.1",
     "@types/pg": "^8.23.1"
   }
 }

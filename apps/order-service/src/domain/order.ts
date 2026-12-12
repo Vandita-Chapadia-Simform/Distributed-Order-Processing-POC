@@ -1,7 +1,14 @@
-import type { OrderLine, OrderPlacedPayload, SimulationMode } from '@dop/contracts';
+import type {
+  MissingLine,
+  OrderLine,
+  OrderPlacedPayload,
+  OrderRejectedPayload,
+  OrderStatus,
+  SimulationMode,
+} from '@dop/contracts';
 import type { Catalogue } from './catalogue';
 
-export type OrderStatus = 'Placed';
+export type { OrderStatus };
 
 export interface OrderState {
   orderId: string;
@@ -10,14 +17,27 @@ export interface OrderState {
   totalCents: number;
   lines: OrderLine[];
   simulate: SimulationMode;
+  reservationId: string | null;
   version: number;
 }
+
+// ---- events: facts recorded in the Order history ----
 
 export interface OrderPlaced {
   type: 'OrderPlaced';
   payload: OrderPlacedPayload;
 }
-export type OrderEvent = OrderPlaced;
+export interface StockReserved {
+  type: 'StockReserved';
+  payload: { reservationId: string };
+}
+export interface OrderRejected {
+  type: 'OrderRejected';
+  payload: OrderRejectedPayload;
+}
+export type OrderEvent = OrderPlaced | StockReserved | OrderRejected;
+
+// ---- commands: what the aggregate is asked to decide on ----
 
 export interface PlaceOrder {
   type: 'PlaceOrder';
@@ -26,8 +46,19 @@ export interface PlaceOrder {
   lines: { sku: string; qty: number }[];
   simulate: SimulationMode;
 }
+/** The inventory reply "stock reserved", as a command on the aggregate. */
+export interface RecordStockReserved {
+  type: 'RecordStockReserved';
+  reservationId: string;
+}
+/** The inventory reply "out of stock", as a command on the aggregate. */
+export interface RecordOutOfStock {
+  type: 'RecordOutOfStock';
+  missingLines: MissingLine[];
+}
+export type OrderCommand = PlaceOrder | RecordStockReserved | RecordOutOfStock;
 
-export type DomainErrorCode = 'unknown_sku' | 'invalid_quantity' | 'order_already_placed';
+export type DomainErrorCode = 'unknown_sku' | 'invalid_quantity' | 'order_already_placed' | 'order_not_found';
 
 export class DomainError extends Error {
   constructor(
@@ -39,8 +70,7 @@ export class DomainError extends Error {
   }
 }
 
-/** Decide which events a command produces. Pure: no I/O, no clock, no ids. */
-export function decide(state: OrderState | null, command: PlaceOrder, catalogue: Catalogue): OrderEvent[] {
+function placeOrder(state: OrderState | null, command: PlaceOrder, catalogue: Catalogue): OrderEvent[] {
   if (state) throw new DomainError('order_already_placed', `Order ${state.orderId} was already placed`);
 
   const qtyBySku = new Map<string, number>();
@@ -69,8 +99,27 @@ export function decide(state: OrderState | null, command: PlaceOrder, catalogue:
   ];
 }
 
+/**
+ * Decide which events a command produces. Pure: no I/O, no clock, no ids.
+ * A reply that finds the order past `Placed` (a duplicate or a late one) records nothing.
+ */
+export function decide(state: OrderState | null, command: OrderCommand, catalogue: Catalogue): OrderEvent[] {
+  if (command.type === 'PlaceOrder') return placeOrder(state, command, catalogue);
+
+  if (!state) throw new DomainError('order_not_found', 'No such order');
+  if (state.status !== 'Placed') return [];
+
+  switch (command.type) {
+    case 'RecordStockReserved':
+      return [{ type: 'StockReserved', payload: { reservationId: command.reservationId } }];
+    case 'RecordOutOfStock':
+      return [{ type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: command.missingLines } }];
+  }
+}
+
 /** Apply one recorded event to the state. The order id is the event stream's id. */
 export function evolve(state: OrderState | null, event: OrderEvent, orderId: string): OrderState {
+  const version = (state?.version ?? 0) + 1;
   switch (event.type) {
     case 'OrderPlaced':
       return {
@@ -80,8 +129,13 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
         totalCents: event.payload.totalCents,
         lines: event.payload.lines,
         simulate: event.payload.simulate,
-        version: (state?.version ?? 0) + 1,
+        reservationId: null,
+        version,
       };
+    case 'StockReserved':
+      return { ...state!, status: 'StockReserved', reservationId: event.payload.reservationId, version };
+    case 'OrderRejected':
+      return { ...state!, status: 'Rejected', version };
   }
 }
 

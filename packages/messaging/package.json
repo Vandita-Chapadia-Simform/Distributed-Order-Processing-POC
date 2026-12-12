@@ -1,0 +1,21 @@
+{
+  "name": "@dop/messaging",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dop/db": "workspace:*",
+    "@dop/outbox": "workspace:*",
+    "amqplib": "^2.4.4"
+  },
+  "devDependencies": {
+    "@dop/testing": "workspace:*",
+    "@types/amqplib": "^2.2.1"
+  }
+}

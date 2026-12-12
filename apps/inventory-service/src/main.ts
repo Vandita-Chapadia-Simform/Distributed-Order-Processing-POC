@@ -1,0 +1,49 @@
+import { loadConfig } from '@dop/config';
+import { createPool, migrate } from '@dop/db';
+import { connectRabbit, parseRetryDelays, systemTopology } from '@dop/messaging';
+import { z } from 'zod';
+import { buildApp } from './app';
+import { startInventory } from './inventory';
+import { inventoryMigrations } from './migrations';
+
+const config = loadConfig(
+  z.object({
+    PORT: z.coerce.number().int().positive().default(3003),
+    HOST: z.string().default('0.0.0.0'),
+    DATABASE_URL: z.string().min(1),
+    AMQP_URL: z.string().min(1),
+    RETRY_DELAYS_MS: z.string().optional(),
+  }),
+);
+
+/** Without RabbitMQ this service can neither consume nor publish: exit so the orchestrator restarts it. */
+const exitOnLostBroker = (err: Error) => {
+  console.error('lost RabbitMQ, exiting:', err);
+  process.exit(1);
+};
+
+const pool = createPool(config.DATABASE_URL);
+const applied = await migrate(pool, inventoryMigrations());
+if (applied.length > 0) console.log(`inventory-service applied migrations: ${applied.join(', ')}`);
+
+const inventory = await startInventory({
+  pool,
+  rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
+  topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
+  onError: (err) => console.error('outbox relay error:', err),
+  onLost: exitOnLostBroker,
+});
+
+const app = buildApp({ serviceName: 'inventory-service' });
+
+const shutdown = async () => {
+  await inventory.stop();
+  await app.close();
+  await pool.end();
+  process.exit(0);
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+await app.listen({ port: config.PORT, host: config.HOST });
+console.log(`inventory-service listening on ${config.HOST}:${config.PORT}`);

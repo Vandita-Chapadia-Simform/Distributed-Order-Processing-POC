@@ -47,6 +47,7 @@ services:
 
   order-service:
     profiles: ["apps"]
+    restart: on-failure
     build:
       context: ..
       dockerfile: apps/order-service/Dockerfile
@@ -54,10 +55,13 @@ services:
       PORT: "3001"
       DATABASE_URL: postgres://orders_svc:orders_svc@postgres:5432/orders
       REDIS_URL: redis://redis:6379
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
     ports: ["3001:3001"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       start_period: 10s
@@ -67,6 +71,7 @@ services:
 
   projector-service:
     profiles: ["apps"]
+    restart: on-failure
     build:
       context: ..
       dockerfile: apps/projector-service/Dockerfile
@@ -80,6 +85,28 @@ services:
       redis: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_period: 10s
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  inventory-service:
+    profiles: ["apps"]
+    restart: on-failure
+    build:
+      context: ..
+      dockerfile: apps/inventory-service/Dockerfile
+    environment:
+      PORT: "3003"
+      DATABASE_URL: postgres://inventory_svc:inventory_svc@postgres:5432/inventory
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
+    ports: ["3003:3003"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       start_period: 10s
       interval: 3s
       timeout: 3s
