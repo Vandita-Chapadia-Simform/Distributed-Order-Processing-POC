@@ -1,12 +1,13 @@
-import { commitStockSchema, reserveStockSchema } from '@dop/contracts';
+import { commitStockSchema, releaseStockSchema, reserveStockSchema } from '@dop/contracts';
 import type { Pool, PoolClient } from '@dop/db';
 import { consumeQueue, declareTopology, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
 import { createRelay } from '@dop/outbox';
 import { z } from 'zod';
 import { commitStock } from './commit';
+import { releaseStock } from './release';
 import { reserveStock } from './reserve';
 
-const commandSchema = z.discriminatedUnion('type', [reserveStockSchema, commitStockSchema]);
+const commandSchema = z.discriminatedUnion('type', [reserveStockSchema, commitStockSchema, releaseStockSchema]);
 type Command = z.infer<typeof commandSchema>;
 
 /** Route a command to its handler. A command type added to commandSchema fails to compile until it is handled here. */
@@ -16,6 +17,8 @@ function handle(client: PoolClient, command: Command): Promise<void> {
       return reserveStock(client, command);
     case 'CommitStock':
       return commitStock(client, command);
+    case 'ReleaseStock':
+      return releaseStock(client, command);
     default: {
       const unhandled: never = command;
       throw new Error(`Unhandled command: ${JSON.stringify(unhandled)}`);

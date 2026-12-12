@@ -3,6 +3,7 @@ import {
   paymentDeclinedReplySchema,
   paymentSucceededReplySchema,
   stockCommittedReplySchema,
+  stockReleasedReplySchema,
   stockReservedReplySchema,
 } from '@dop/contracts';
 import type { Pool } from '@dop/db';
@@ -20,14 +21,12 @@ const replySchema = z.discriminatedUnion('type', [
   paymentSucceededReplySchema,
   paymentDeclinedReplySchema,
   stockCommittedReplySchema,
+  stockReleasedReplySchema,
 ]);
 type Reply = z.infer<typeof replySchema>;
 
-/**
- * What a reply means to the Order, or null when the Order does nothing with it yet.
- * A reply type added to replySchema fails to compile until it is handled here.
- */
-function toCommand(reply: Reply): OrderCommand | null {
+/** What a reply means to the Order. A reply type added to replySchema fails to compile until it is handled here. */
+function toCommand(reply: Reply): OrderCommand {
   switch (reply.type) {
     case 'StockReserved':
       return { type: 'RecordStockReserved', reservationId: reply.payload.reservationId };
@@ -38,9 +37,9 @@ function toCommand(reply: Reply): OrderCommand | null {
     case 'StockCommitted':
       return { type: 'RecordStockCommitted', reservationId: reply.payload.reservationId };
     case 'PaymentDeclined':
-      // Compensating a declined payment (releasing the stock, ending the order) is the payment-failure
-      // slice (#6). Until then the reply is acknowledged and the order stays StockReserved.
-      return null;
+      return { type: 'RecordPaymentDeclined', reason: reply.payload.reason };
+    case 'StockReleased':
+      return { type: 'RecordStockReleased', reservationId: reply.payload.reservationId };
     default: {
       const unhandled: never = reply;
       throw new Error(`Unhandled reply: ${JSON.stringify(unhandled)}`);
@@ -66,10 +65,7 @@ export function createReplyHandler({ pool, catalogue }: ReplyHandlerDeps) {
       const state = fold(reply.orderId, history.map((e) => ({ type: e.type, payload: e.payload }) as OrderEvent));
       if (!state) throw new DomainError('order_not_found', `No such order ${reply.orderId}`);
 
-      const command = toCommand(reply);
-      if (!command) return;
-
-      const events = decide(state, command, catalogue);
+      const events = decide(state, toCommand(reply), catalogue);
       if (events.length === 0) return; // duplicate or late reply: nothing to record
 
       await appendEvents(client, {

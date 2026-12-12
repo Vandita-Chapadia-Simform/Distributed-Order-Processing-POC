@@ -35,6 +35,10 @@ export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): 
       return summary && { ...summary, status: 'Paid', version: event.version };
     case 'OrderConfirmed':
       return summary && { ...summary, status: 'Confirmed', version: event.version };
+    case 'PaymentFailed':
+      return summary && { ...summary, status: 'ReleasingStock', version: event.version };
+    case 'StockReleased':
+      return summary && { ...summary, status: 'PaymentFailed', version: event.version };
     default:
       // Not a fact this read model cares about yet: keep it, but advance the version.
       return summary ? { ...summary, version: event.version } : summary;

@@ -50,6 +50,12 @@ cmd "$ORDER_URL" GET "/admin/orders/$id/events" --name "raw event stream is read
 flaky=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-flaky" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"flaky"}' | jq -r '.orderId // empty')
 if [ -n "$flaky" ] && wait_status "$flaky" Confirmed 160; then echo "PASS  flaky payment retried and the order is Confirmed"; else echo "FAIL  flaky order $flaky never reached Confirmed"; fail=1; fi
 
+# Declined payment: the stock is released and the order ends as PaymentFailed, with the reason in its history.
+declined=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-declined" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"decline"}' | jq -r '.orderId // empty')
+if [ -n "$declined" ] && wait_status "$declined" PaymentFailed; then echo "PASS  declined payment released the stock and the order is PaymentFailed"; else echo "FAIL  declined order $declined never reached PaymentFailed"; fail=1; fi
+cmd "$QUERY_URL" GET "/orders/$declined/timeline" --name "timeline records the decline reason and the release" --status 200 \
+  --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentFailed","StockReleased"] and .entries[2].payload.reason == "card_declined"'
+
 # Out of stock: the zero-stock SKU is rejected.
 soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')
 if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of-stock order is Rejected"; else echo "FAIL  sold-out order $soldout was not Rejected"; fail=1; fi

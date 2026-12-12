@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import {
   commitStockSchema,
   outOfStockReplySchema,
+  releaseStockSchema,
   reserveStockSchema,
   routingKeys,
   stockCommittedReplySchema,
+  stockReleasedReplySchema,
   stockReservedReplySchema,
   type CommitStock,
+  type ReleaseStock,
   type ReserveStock,
 } from '@dop/contracts';
 import { connectRabbit, declareTopology, deleteTopology, publishMessage, systemTopology, deadLetterQueueName, type Rabbit } from '@dop/messaging';
@@ -90,6 +93,35 @@ function commitCommand(orderId: string, reservationId: string, over: Partial<Com
     ...over,
   });
 }
+
+function releaseCommand(orderId: string, reservationId: string, over: Partial<ReleaseStock> = {}): ReleaseStock {
+  return releaseStockSchema.parse({
+    messageId: randomUUID(),
+    schemaVersion: 1,
+    type: 'ReleaseStock',
+    orderId,
+    correlationId: orderId,
+    causationId: randomUUID(),
+    occurredAt: new Date().toISOString(),
+    actor: { kind: 'system', id: 'order-service' },
+    payload: { reservationId },
+    ...over,
+  });
+}
+
+const sendRelease = (c: ReleaseStock) => publishMessage(rabbit.channel, topo.exchanges.commands, routingKeys.releaseStock, c);
+
+/** Wait for a command to end up in the commands queue's DLQ. */
+const deadLetter = (messageId: string) => {
+  const dlq = deadLetterQueueName(topo.queues.inventoryCommands);
+  return waitFor(async () => {
+    for (;;) {
+      const m = await rabbit.channel.get(dlq, { noAck: true });
+      if (!m) return undefined;
+      if (JSON.parse(m.content.toString()).messageId === messageId) return m;
+    }
+  }, 5000, 20);
+};
 
 const sendCommit = (c: CommitStock) => publishMessage(rabbit.channel, topo.exchanges.commands, routingKeys.commitStock, c);
 
@@ -289,6 +321,75 @@ describe('committing stock', () => {
     }, 5000, 20);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'inventory-service' });
     expect(repliesTo(orderId)).toEqual([]);
+  });
+});
+
+describe('releasing stock', () => {
+  it('makes the reserved stock available again and replies StockReleased', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 10 }]);
+    const c = releaseCommand(orderId, reservationId);
+    await sendRelease(c);
+    const reply = await replyFor(orderId, 2);
+    expect(reply.key).toBe(routingKeys.stockReleased);
+    expect(stockReleasedReplySchema.parse(reply.body)).toMatchObject({
+      orderId,
+      causationId: c.messageId,
+      actor: { kind: 'system', id: 'inventory-service' },
+      payload: { reservationId },
+    });
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 0 });
+    expect((await db.pool.query('SELECT status FROM reservations WHERE order_id = $1', [orderId])).rows[0].status).toBe('released');
+
+    const again = command([{ sku: widget, qty: 10 }]); // all of it, which only fits because the release returned it
+    await send(again);
+    expect((await replyFor(again.orderId)).key).toBe(routingKeys.stockReserved);
+  });
+
+  it('releases once under a duplicate command, and answers a resent release without returning more stock', async () => {
+    const widget = await sku(10);
+    const other = command([{ sku: widget, qty: 3 }]); // a second order that keeps holding stock
+    await send(other);
+    await replyFor(other.orderId);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    const c = releaseCommand(orderId, reservationId);
+    await sendRelease(c);
+    await sendRelease(c); // same messageId: the inbox absorbs it
+    await sendRelease(releaseCommand(orderId, reservationId)); // new messageId: already released, answer again
+    await settled();
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 3 });
+    expect(repliesTo(orderId).map((r) => r.key)).toEqual([routingKeys.stockReserved, routingKeys.stockReleased, routingKeys.stockReleased]);
+  });
+
+  it('dead-letters a release for a reservation that does not exist, with no reply', async () => {
+    const orderId = randomUUID();
+    const c = releaseCommand(orderId, randomUUID());
+    await sendRelease(c);
+    const dead = await deadLetter(c.messageId);
+    expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'inventory-service', 'x-attempt': 4 });
+    expect(repliesTo(orderId)).toEqual([]);
+  });
+
+  it('does not release a committed reservation yet (cancellation does), changing nothing', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    await sendCommit(commitCommand(orderId, reservationId));
+    await replyFor(orderId, 2);
+    const c = releaseCommand(orderId, reservationId);
+    await sendRelease(c);
+    await deadLetter(c.messageId);
+    expect(await stockOf(widget)).toEqual({ on_hand: 6, reserved: 0 });
+  });
+
+  it('does not commit a reservation that was released', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    await sendRelease(releaseCommand(orderId, reservationId));
+    await replyFor(orderId, 2);
+    const c = commitCommand(orderId, reservationId);
+    await sendCommit(c);
+    await deadLetter(c.messageId);
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 0 });
   });
 });
 

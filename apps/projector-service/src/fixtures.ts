@@ -80,3 +80,29 @@ export function orderConfirmed(orderId: string, version = 5): EventEnvelope {
     orderId,
   );
 }
+
+export function paymentFailed(orderId: string, version = 3): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'PaymentFailed',
+      version,
+      occurredAt: '2026-12-13T10:00:02.000Z',
+      payload: { reason: 'card_declined' },
+      actor: { kind: 'system', id: 'payment-service' },
+    },
+    orderId,
+  );
+}
+
+export function stockReleased(orderId: string, version = 4): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'StockReleased',
+      version,
+      occurredAt: '2026-12-13T10:00:03.000Z',
+      payload: { reservationId: randomUUID() },
+      actor: { kind: 'system', id: 'inventory-service' },
+    },
+    orderId,
+  );
+}

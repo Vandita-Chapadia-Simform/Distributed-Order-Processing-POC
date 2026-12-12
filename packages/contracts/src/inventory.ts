@@ -8,6 +8,8 @@ export const routingKeys = {
   outOfStock: 'inventory.out-of-stock',
   commitStock: 'inventory.commit',
   stockCommitted: 'inventory.committed',
+  releaseStock: 'inventory.release',
+  stockReleased: 'inventory.released',
 } as const;
 
 const stockLineSchema = z.object({ sku: z.string().min(1), qty: z.number().int().positive() });
@@ -33,3 +35,9 @@ export type CommitStock = z.infer<typeof commitStockSchema>;
 
 export const stockCommittedReplySchema = messageSchema('StockCommitted', z.object({ reservationId: z.uuid() }));
 export type StockCommittedReply = z.infer<typeof stockCommittedReplySchema>;
+
+export const releaseStockSchema = messageSchema('ReleaseStock', z.object({ reservationId: z.uuid() }));
+export type ReleaseStock = z.infer<typeof releaseStockSchema>;
+
+export const stockReleasedReplySchema = messageSchema('StockReleased', z.object({ reservationId: z.uuid() }));
+export type StockReleasedReply = z.infer<typeof stockReleasedReplySchema>;

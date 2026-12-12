@@ -64,9 +64,15 @@ export type StockCommittedEvent = z.infer<typeof stockCommittedEventSchema>;
 export const orderConfirmedEventSchema = eventSchema('OrderConfirmed', z.object({ total: z.number().int().nonnegative() }));
 export type OrderConfirmedEvent = z.infer<typeof orderConfirmedEventSchema>;
 
+export const paymentFailedEventSchema = eventSchema('PaymentFailed', z.object({ reason: z.string().min(1) }));
+export type PaymentFailedEvent = z.infer<typeof paymentFailedEventSchema>;
+
+export const stockReleasedEventSchema = eventSchema('StockReleased', z.object({ reservationId: z.uuid() }));
+export type StockReleasedEvent = z.infer<typeof stockReleasedEventSchema>;
+
 // ---- query side: read model ----
 
-export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'Rejected']);
+export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'ReleasingStock', 'PaymentFailed', 'Rejected']);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
 
 export const orderSummarySchema = z.object({

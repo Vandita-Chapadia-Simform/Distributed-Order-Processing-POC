@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderConfirmed, orderPlaced, orderRejected, paymentSucceeded, stockCommitted, stockReserved } from './fixtures';
+import { orderConfirmed, orderPlaced, orderRejected, paymentFailed, paymentSucceeded, stockCommitted, stockReleased, stockReserved } from './fixtures';
 import { applyEvent, toTimelineEntry } from './projection';
 
 describe('order summary projection', () => {
@@ -41,6 +41,14 @@ describe('order summary projection', () => {
     const committed = applyEvent(paid, stockCommitted(id))!;
     expect(committed).toMatchObject({ status: 'Paid', version: 4 }); // committed, confirmation follows
     expect(applyEvent(committed, orderConfirmed(id))).toMatchObject({ status: 'Confirmed', version: 5 });
+  });
+
+  it('shows ReleasingStock after a declined payment and PaymentFailed once the stock is released', () => {
+    const reserved = applyEvent(applyEvent(null, orderPlaced()), stockReserved('x'))!;
+    const id = reserved.orderId;
+    const releasing = applyEvent(reserved, paymentFailed(id))!;
+    expect(releasing).toMatchObject({ status: 'ReleasingStock', version: 3 });
+    expect(applyEvent(releasing, stockReleased(id))).toMatchObject({ status: 'PaymentFailed', version: 4 });
   });
 
   it('rejects an OrderPlaced with a malformed payload', () => {

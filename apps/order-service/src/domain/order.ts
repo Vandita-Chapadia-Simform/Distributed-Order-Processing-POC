@@ -48,7 +48,23 @@ export interface OrderConfirmed {
   type: 'OrderConfirmed';
   payload: { total: number };
 }
-export type OrderEvent = OrderPlaced | StockReserved | OrderRejected | PaymentSucceeded | StockCommitted | OrderConfirmed;
+export interface PaymentFailed {
+  type: 'PaymentFailed';
+  payload: { reason: string };
+}
+export interface StockReleased {
+  type: 'StockReleased';
+  payload: { reservationId: string };
+}
+export type OrderEvent =
+  | OrderPlaced
+  | StockReserved
+  | OrderRejected
+  | PaymentSucceeded
+  | StockCommitted
+  | OrderConfirmed
+  | PaymentFailed
+  | StockReleased;
 
 // ---- commands: what the aggregate is asked to decide on ----
 
@@ -80,7 +96,24 @@ export interface RecordStockCommitted {
   type: 'RecordStockCommitted';
   reservationId: string;
 }
-export type OrderCommand = PlaceOrder | RecordStockReserved | RecordOutOfStock | RecordPaymentSucceeded | RecordStockCommitted;
+/** The payment reply "declined", as a command on the aggregate. */
+export interface RecordPaymentDeclined {
+  type: 'RecordPaymentDeclined';
+  reason: string;
+}
+/** The inventory reply "released", as a command on the aggregate. */
+export interface RecordStockReleased {
+  type: 'RecordStockReleased';
+  reservationId: string;
+}
+export type OrderCommand =
+  | PlaceOrder
+  | RecordStockReserved
+  | RecordOutOfStock
+  | RecordPaymentSucceeded
+  | RecordStockCommitted
+  | RecordPaymentDeclined
+  | RecordStockReleased;
 
 export type DomainErrorCode = 'unknown_sku' | 'invalid_quantity' | 'order_already_placed' | 'order_not_found';
 
@@ -150,6 +183,10 @@ export function decide(state: OrderState | null, command: OrderCommand, catalogu
             { type: 'OrderConfirmed', payload: { total: state.totalCents } },
           ]
         : [];
+    case 'RecordPaymentDeclined':
+      return state.status === 'StockReserved' ? [{ type: 'PaymentFailed', payload: { reason: command.reason } }] : [];
+    case 'RecordStockReleased':
+      return state.status === 'ReleasingStock' ? [{ type: 'StockReleased', payload: { reservationId: command.reservationId } }] : [];
   }
 }
 
@@ -179,6 +216,11 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
       return { ...state!, version };
     case 'OrderConfirmed':
       return { ...state!, status: 'Confirmed', version };
+    // The decline is recorded at once, but the order is not finished until the stock is back.
+    case 'PaymentFailed':
+      return { ...state!, status: 'ReleasingStock', version };
+    case 'StockReleased':
+      return { ...state!, status: 'PaymentFailed', version };
   }
 }
 
