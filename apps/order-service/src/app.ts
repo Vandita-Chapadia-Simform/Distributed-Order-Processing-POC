@@ -1,7 +1,7 @@
 import { ANONYMOUS_CUSTOMER_ID, placeOrderRequestSchema, type HealthResponse, type PlaceOrderResponse } from '@dop/contracts';
 import Fastify from 'fastify';
 import { DomainError } from './domain/order';
-import type { PlaceOrderUseCase } from './place-order';
+import { IdempotencyKeyReusedError, type PlaceOrderUseCase } from './place-order';
 
 export interface AppOptions {
   serviceName: string;
@@ -30,6 +30,9 @@ export function buildApp({ serviceName, placeOrder }: AppOptions) {
         const { orderId } = await placeOrder({ idempotencyKey: key.trim(), customerId, ...parsed.data });
         return reply.code(202).send({ orderId });
       } catch (err) {
+        if (err instanceof IdempotencyKeyReusedError) {
+          return reply.code(422).send({ error: 'idempotency_key_reused', message: err.message });
+        }
         if (err instanceof DomainError) return reply.code(422).send({ error: err.code, message: err.message });
         throw err;
       }

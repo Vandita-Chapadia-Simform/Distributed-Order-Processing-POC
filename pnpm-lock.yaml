@@ -143,6 +143,10 @@ importers:
       ioredis:
         specifier: ^6.1.1
         version: 6.1.1
+    devDependencies:
+      '@dop/testing':
+        specifier: workspace:*
+        version: link:../testing
 
   packages/testing:
     dependencies:

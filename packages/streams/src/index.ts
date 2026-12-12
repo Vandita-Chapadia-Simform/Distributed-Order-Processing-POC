@@ -52,6 +52,20 @@ export interface ConsumeOptions<E> {
   onError?: (err: unknown) => void;
 }
 
+/** Resolves after `ms`, or as soon as the signal aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+  });
+}
+
 type Entries = [string, [string, string[]][]][] | null;
 
 /**
@@ -88,7 +102,7 @@ export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
         if (err instanceof HaltConsumer) throw err;
         onError(err);
         readPending = true; // retry this entry from the pending list
-        await new Promise((r) => setTimeout(r, retryDelayMs));
+        await sleep(retryDelayMs, signal);
         break;
       }
     }

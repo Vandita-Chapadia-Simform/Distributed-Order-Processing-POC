@@ -80,6 +80,17 @@ describe('POST /orders', () => {
     expect(Number((await db.pool.query("SELECT count(*) FROM idempotency_keys WHERE key = 'repeat-me'")).rows[0].count)).toBe(1);
   });
 
+  it('rejects a key reused with a different request with 422 and creates nothing', async () => {
+    const headers = { 'idempotency-key': 'reused-key' };
+    const first = await post(body, headers);
+    const before = await count('events');
+    const other = await post({ lines: [{ sku: 'SKU-GADGET', qty: 9 }], simulate: 'success' }, headers);
+    expect(other.statusCode).toBe(422);
+    expect(other.json().error).toBe('idempotency_key_reused');
+    expect(await count('events')).toBe(before);
+    expect((await post(body, headers)).json().orderId).toBe(first.json().orderId);
+  });
+
   it('creates one order when the same key arrives concurrently', async () => {
     const headers = { 'idempotency-key': 'concurrent-key' };
     const results = await Promise.all([post(body, headers), post(body, headers), post(body, headers)]);

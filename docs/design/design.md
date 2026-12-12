@@ -318,7 +318,7 @@ Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `ty
 
 | Event | Consumers | Payload fields |
 |---|---|---|
-| OrderPlaced | projector | lines[{sku,qty,unitPrice}], total, simulate, customerId |
+| OrderPlaced | projector | lines[{sku,qty,unitPriceCents}], totalCents, simulate, customerId |
 | StockReserved | projector | reservationId |
 | OrderRejected | projector, notification | reason, missingLines[] |
 | PaymentSucceeded | projector | paymentId, amount |
@@ -377,7 +377,7 @@ Non-retryable (go straight to the DLQ): Zod validation failure, unknown message 
 
 | Layer | Mechanism |
 |---|---|
-| HTTP `POST /orders` | Required `Idempotency-Key`; unique constraint; a repeat returns the original `orderId` |
+| HTTP `POST /orders` | Required `Idempotency-Key`; unique constraint; a repeat returns the original `orderId`; the same key with a different request is rejected with 422 (a request fingerprint is stored with the key) |
 | Aggregate writes | `expectedVersion` on append; unique `(stream_id, version)` backstop; on conflict the saga reloads and re-decides |
 | RabbitMQ consumers | `inbox(consumer, message_id)` unique; inbox insert and business write in one transaction; duplicate = ack silently. `message_id` is set by the sender and is stable across retries and replays |
 | Stream consumers | notification: inbox on `eventId`, and `jobId = eventId`. projector: transactional `(stream_id, last_version)` checkpoint; `version <= last` skip, `version > last + 1` gap (stop and alert) |
@@ -400,7 +400,8 @@ apps/
 packages/
   contracts/            Zod schemas, envelope, command/reply/event catalogue (runtime dep: zod only)
   messaging/            amqplib wrapper, declareTopology(), retry/DLQ consumer, failure headers
-  outbox/               writer + polling relay
+  db/                   pg pool, transactions, SQL migration runner
+  outbox/               outbox migration, writer, polling relay
   streams/              Redis Streams producer and consumer-group helpers
   config/               env parsing
   testing/              Testcontainers fixtures
