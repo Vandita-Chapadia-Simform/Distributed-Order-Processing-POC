@@ -267,6 +267,19 @@ describe('the email provider is down', () => {
   });
 });
 
+describe('a send-email job that cannot be read', () => {
+  it('is not retried: it goes to the failed set after one attempt, and nothing is sent', async () => {
+    const before = sends;
+    const id = randomUUID();
+    await queue.add(SEND_EMAIL_QUEUE, { to: 'nobody@customers.example.test', template: 'order-shipped', orderId: 'not-a-uuid', params: {} } as unknown as SendEmailJob, { jobId: id });
+    await waitFor(async () => (await (await queue.getJob(id))?.isFailed()) === true, 5000, 25);
+    const job = (await queue.getJob(id))!; // read again: the job as it is now it has failed
+    expect(job.attemptsMade).toBe(1);
+    expect(job.failedReason).toBeTruthy();
+    expect(sends).toBe(before);
+  });
+});
+
 describe('the send-email queue', () => {
   it('is named as the design says', () => {
     expect(queue.name).toBe(SEND_EMAIL_QUEUE);

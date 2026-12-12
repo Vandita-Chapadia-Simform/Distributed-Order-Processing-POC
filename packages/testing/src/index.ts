@@ -94,3 +94,22 @@ export async function waitFor<T>(probe: () => Promise<T | undefined | false>, ti
     await new Promise((r) => setTimeout(r, stepMs));
   }
 }
+
+/**
+ * Wait for the message with this `messageId` to reach a dead-letter queue, and take it off. Takes anything that can
+ * `get` from a queue (an amqplib channel), so this package needs no broker client of its own.
+ */
+export async function waitForDeadLetter<M extends { content: Buffer }>(
+  channel: { get(queue: string, options: { noAck: boolean }): Promise<M | false> },
+  queue: string,
+  messageId: string,
+  timeoutMs = 5000,
+): Promise<M> {
+  return waitFor(async () => {
+    for (;;) {
+      const m = await channel.get(queue, { noAck: true });
+      if (!m) return undefined;
+      if (JSON.parse(m.content.toString()).messageId === messageId) return m;
+    }
+  }, timeoutMs, 20);
+}

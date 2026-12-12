@@ -153,6 +153,36 @@ describe('retrying a deadline job', () => {
       const broken = await waitFor(async () => q.getJob(paymentDeadlineJobId(brokenOrder)));
       await waitFor(async () => broken.isFailed(), 5000, 25);
       expect(attempts.get(brokenOrder)).toBe(3);
+      // it stays in the failed set with its failure context; read the job again, the one above predates the failure
+      const stuck = (await q.getJob(paymentDeadlineJobId(brokenOrder)))!;
+      expect(stuck).toMatchObject({ attemptsMade: 3, failedReason: 'database unavailable' });
+      expect(stuck.opts).toMatchObject({ attempts: 3, backoff: { type: 'exponential' } });
+      expect((await q.getFailed()).map((j) => j.id)).toContain(paymentDeadlineJobId(brokenOrder));
+    } finally {
+      await worker.close();
+      await q.obliterate({ force: true });
+      await q.close();
+    }
+  });
+});
+
+describe('a deadline job that cannot be read', () => {
+  it('is not retried: it goes to the failed set after one attempt, and the handler never runs', async () => {
+    const prefix = `bull.${randomUUID().slice(0, 8)}`;
+    const q = createDeadlineQueue({ connection: bull, prefix });
+    let calls = 0;
+    const handler = (async () => {
+      calls++;
+    }) as unknown as ReturnType<typeof createDeadlineHandler>;
+    const worker = startDeadlineWorker({ connection: bull, prefix, handler });
+    try {
+      const id = paymentDeadlineJobId('unreadable');
+      await q.add(PAYMENT_DEADLINE_QUEUE, { orderId: 'not-a-uuid' }, { jobId: id, attempts: 3, backoff: { type: 'exponential', delay: 10 } });
+      await waitFor(async () => (await (await q.getJob(id))?.isFailed()) === true, 5000, 25);
+      const job = (await q.getJob(id))!; // read again: the job as it is now it has failed
+      expect(job.attemptsMade).toBe(1);
+      expect(job.failedReason).toBeTruthy();
+      expect(calls).toBe(0);
     } finally {
       await worker.close();
       await q.obliterate({ force: true });

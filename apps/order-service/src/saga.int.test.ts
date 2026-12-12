@@ -20,6 +20,7 @@ import {
 import {
   connectRabbit,
   deadLetterQueueName,
+  retryQueueName,
   declareTopology,
   deleteTopology,
   publishMessage,
@@ -27,7 +28,7 @@ import {
   type Rabbit,
 } from '@dop/messaging';
 import { publishEvent } from '@dop/streams';
-import { createTestDb, createTestRedis, testPrefix, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
+import { createTestDb, waitForDeadLetter, createTestRedis, testPrefix, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
 import { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -932,17 +933,71 @@ describe('duplicate and late replies', () => {
 });
 
 describe('failures', () => {
+  it('sends a reply whose handling keeps failing through all three retry tiers to the DLQ, and handles it once the fault clears', async () => {
+    const orderId = await orderAt('reserved');
+    const r = paid(orderId);
+    // Fault injection for this reply only: the inbox insert fails for its message id, and every failed attempt is counted.
+    await db.pool.query(`
+      CREATE TABLE IF NOT EXISTS injected_faults (message_id text PRIMARY KEY);
+      CREATE SEQUENCE IF NOT EXISTS fault_hits;
+      CREATE OR REPLACE FUNCTION fail_injected() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM injected_faults WHERE message_id = NEW.message_id) THEN
+          PERFORM nextval('fault_hits');
+          RAISE EXCEPTION 'injected fault';
+        END IF;
+        RETURN NEW;
+      END $$;
+      DROP TRIGGER IF EXISTS inject_fault ON inbox;
+      CREATE TRIGGER inject_fault BEFORE INSERT ON inbox FOR EACH ROW EXECUTE FUNCTION fail_injected();
+    `);
+    await db.pool.query('INSERT INTO injected_faults VALUES ($1)', [r.messageId]);
+    const hitsBefore = Number((await db.pool.query('SELECT last_value, is_called FROM fault_hits')).rows[0].is_called ? (await db.pool.query('SELECT last_value FROM fault_hits')).rows[0].last_value : 0);
+    await sendReply(r);
+
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.orderReplies), r.messageId);
+    const hits = Number((await db.pool.query('SELECT last_value FROM fault_hits')).rows[0].last_value);
+    expect(hits - hitsBefore).toBe(4); // 1 delivery + 3 retries
+    expect(dead.properties.headers).toMatchObject({ 'x-attempt': 4, 'x-failed-service': 'order-service', 'x-failure-reason': 'injected fault' });
+    expect(Date.parse(dead.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']); // nothing was recorded
+
+    await db.pool.query('DELETE FROM injected_faults WHERE message_id = $1', [r.messageId]);
+    await sendReply(r); // the operator's replay: the same message, now handled
+    await reaches(orderId, 'PaymentSucceeded');
+  });
+
   it('dead-letters a reply for an order that does not exist, after the retry tiers', async () => {
     const r = reserved(randomUUID());
     await sendReply(r);
-    const dlq = deadLetterQueueName(topo.queues.orderReplies);
-    const dead = await waitFor(async () => {
-      for (;;) {
-        const m = await rabbit.channel.get(dlq, { noAck: true });
-        if (!m) return undefined;
-        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
-      }
-    }, 5000, 20);
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.orderReplies), r.messageId);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'order-service', 'x-attempt': 4 });
+  });
+});
+
+describe('replies it cannot read', () => {
+  const unreadable: [string, (r: MessageEnvelope) => object, string | RegExp][] = [
+    ['a payload of the wrong shape', (r) => ({ ...r, payload: { reservationId: 'not-a-uuid' } }), /^invalid message: payload\.reservationId/],
+    ['a type no reply has', (r) => ({ ...r, type: 'StockTeleported' }), 'unknown message type "StockTeleported"'],
+    ['a schema version it cannot read', (r) => ({ ...r, schemaVersion: 2 }), 'unsupported schemaVersion 2'],
+  ];
+
+  it.each(unreadable)('sends %s straight to the DLQ, untried, and leaves the order alone', async (_name, make, reason) => {
+    const orderId = await orderAt('reserved');
+    const r = reserved(orderId);
+    const bad = make(r) as MessageEnvelope;
+    await publishMessage(rabbit.channel, topo.exchanges.replies, replyKeys.StockReserved!, bad);
+
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.orderReplies), r.messageId);
+    expect(dead.properties.headers).toMatchObject({
+      'x-attempt': 1,
+      'x-failed-service': 'order-service',
+      'x-original-queue': topo.queues.orderReplies,
+    });
+    expect(String(dead.properties.headers!['x-failure-reason'])).toMatch(reason instanceof RegExp ? reason : new RegExp(`^${reason}$`));
+    expect(Date.parse(dead.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect(JSON.parse(dead.content.toString())).toEqual(bad);
+    for (let tier = 1; tier <= 3; tier++) expect((await rabbit.channel.checkQueue(retryQueueName(topo.queues.orderReplies, tier))).messageCount).toBe(0);
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
   });
 });

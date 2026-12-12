@@ -1,6 +1,6 @@
 import { chargePaymentSchema, refundPaymentSchema } from '@dop/contracts';
 import type { Pool } from '@dop/db';
-import { consumeQueue, declareTopology, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
+import { consumeQueue, declareTopology, parseMessage, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
 import { createRelay } from '@dop/outbox';
 import { z } from 'zod';
 import { chargePayment } from './charge';
@@ -57,7 +57,7 @@ export async function startPayment({
     retryDelaysMs: topology.spec.retryDelaysMs,
     onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.paymentCommands}`)),
     handler: async (raw, { attempt }) => {
-      const command = commandSchema.parse(raw);
+      const command = parseMessage(commandSchema, raw);
       await processOnce(pool, 'payment-service', command.messageId, (client) => {
         switch (command.type) {
           case 'ChargePayment':

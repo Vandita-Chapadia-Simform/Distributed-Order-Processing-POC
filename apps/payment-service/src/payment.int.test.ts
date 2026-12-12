@@ -10,8 +10,8 @@ import {
   type RefundPayment,
   type SimulationMode,
 } from '@dop/contracts';
-import { connectRabbit, declareTopology, deadLetterQueueName, deleteTopology, publishMessage, systemTopology, type Rabbit } from '@dop/messaging';
-import { createTestDb, testPrefix, testUrls, waitFor, type TestDb } from '@dop/testing';
+import { connectRabbit, declareTopology, deadLetterQueueName, deleteTopology, publishMessage, retryQueueName, systemTopology, type Rabbit } from '@dop/messaging';
+import { createTestDb, waitForDeadLetter, testPrefix, testUrls, waitFor, type TestDb } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { paymentMigrations } from './migrations';
 import { startPayment, type RunningPayment } from './payment';
@@ -316,16 +316,36 @@ describe('refunding', () => {
     const before = repliesTo(orderId).length;
     const r = refund(orderId, paymentId);
     await sendRefund(r);
-    const dlq = deadLetterQueueName(topo.queues.paymentCommands);
-    const dead = await waitFor(async () => {
-      for (;;) {
-        const m = await rabbit.channel.get(dlq, { noAck: true });
-        if (!m) return undefined;
-        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
-      }
-    }, 5000, 20);
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.paymentCommands), r.messageId);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'payment-service', 'x-attempt': 4 });
     expect(repliesTo(orderId)).toHaveLength(before);
     expect(refunds.filter((x) => x.orderId === orderId)).toEqual([]);
+  });
+});
+
+describe('messages it cannot read', () => {
+  const unreadable: [string, (c: ChargePayment) => object, string | RegExp][] = [
+    ['a payload of the wrong shape', (c) => ({ ...c, payload: { amount: 'lots', simulate: 'success' } }), /^invalid message: payload\.amount/],
+    ['a type no payment command has', (c) => ({ ...c, type: 'ShipPayment' }), 'unknown message type "ShipPayment"'],
+    ['a schema version it cannot read', (c) => ({ ...c, schemaVersion: 2 }), 'unsupported schemaVersion 2'],
+  ];
+
+  it.each(unreadable)('sends %s straight to the DLQ, untried and unanswered, with its failure context', async (_name, make, reason) => {
+    const c = charge('success');
+    const bad = make(c) as ChargePayment;
+    await publishMessage(rabbit.channel, topo.exchanges.commands, paymentRoutingKeys.chargePayment, bad);
+
+    const dead = await waitForDeadLetter(rabbit.channel, deadLetterQueueName(topo.queues.paymentCommands), c.messageId);
+    expect(dead.properties.headers).toMatchObject({
+      'x-attempt': 1,
+      'x-failed-service': 'payment-service',
+      'x-original-queue': topo.queues.paymentCommands,
+    });
+    expect(String(dead.properties.headers!['x-failure-reason'])).toMatch(reason instanceof RegExp ? reason : new RegExp(`^${reason}$`));
+    expect(Date.parse(dead.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect(JSON.parse(dead.content.toString())).toEqual(bad);
+    expect(repliesTo(c.orderId)).toEqual([]);
+    expect(await paymentRows(c.orderId)).toEqual([]);
+    for (let tier = 1; tier <= 3; tier++) expect((await rabbit.channel.checkQueue(retryQueueName(topo.queues.paymentCommands, tier))).messageCount).toBe(0);
   });
 });

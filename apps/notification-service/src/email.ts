@@ -1,6 +1,6 @@
 import { SEND_EMAIL_QUEUE, sendEmailJobSchema, type SendEmailJob } from '@dop/contracts';
 import type { Pool } from '@dop/db';
-import { Queue, Worker, type ConnectionOptions } from 'bullmq';
+import { Queue, UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import nodemailer from 'nodemailer';
 import { renderEmail } from './templates';
 
@@ -82,7 +82,10 @@ export function startEmailWorker({ connection, prefix, pool, send, onError = () 
   const worker = new Worker<SendEmailJob>(
     SEND_EMAIL_QUEUE,
     async (job) => {
-      const data = sendEmailJobSchema.parse(job.data);
+      const parsed = sendEmailJobSchema.safeParse(job.data);
+      // A job nobody can read is not retried: waiting will not mend it, so it goes straight to the failed set.
+      if (!parsed.success) throw new UnrecoverableError(`invalid send-email job: ${parsed.error.message}`);
+      const data = parsed.data;
       const eventId = job.id as string;
       const { rows } = await pool.query('SELECT status FROM email_log WHERE event_id = $1', [eventId]);
       if (rows[0]?.status === 'sent') return;
