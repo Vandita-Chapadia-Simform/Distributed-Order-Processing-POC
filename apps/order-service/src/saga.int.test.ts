@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
+  messageEnvelopeSchema,
+  orderConfirmedEventSchema,
   orderRejectedEventSchema,
-  reserveStockSchema,
+  paymentRoutingKeys,
+  paymentSucceededEventSchema,
   routingKeys,
+  stockCommittedEventSchema,
   stockReservedEventSchema,
   type MessageEnvelope,
+  type SimulationMode,
 } from '@dop/contracts';
 import {
   connectRabbit,
@@ -36,13 +41,15 @@ beforeAll(async () => {
   rd = createTestRedis();
   rabbit = await connectRabbit(testUrls.rabbit);
   await declareTopology(rabbit.channel, topo.spec);
-  await rabbit.channel.consume(
-    topo.queues.inventoryCommands,
-    (m) => {
-      if (m) commands.push({ body: reserveStockSchema.parse(JSON.parse(m.content.toString())), key: m.fields.routingKey });
-    },
-    { noAck: true },
-  );
+  for (const queue of [topo.queues.inventoryCommands, topo.queues.paymentCommands]) {
+    await rabbit.channel.consume(
+      queue,
+      (m) => {
+        if (m) commands.push({ ...messageEnvelopeSchema.parse(JSON.parse(m.content.toString())), key: m.fields.routingKey });
+      },
+      { noAck: true },
+    );
+  }
   runtime = await startOrderRuntime({
     pool: db.pool,
     rabbit: await connectRabbit(testUrls.rabbit),
@@ -60,21 +67,18 @@ afterAll(async () => {
 });
 
 let n = 0;
-async function place(lines = [{ sku: 'SKU-WIDGET', qty: 2 }, { sku: 'SKU-GADGET', qty: 1 }]) {
-  const { orderId } = await placeOrder()({ idempotencyKey: `saga-${++n}-${randomUUID()}`, lines, simulate: 'success' });
+async function place(lines = [{ sku: 'SKU-WIDGET', qty: 2 }, { sku: 'SKU-GADGET', qty: 1 }], simulate: SimulationMode = 'success') {
+  const { orderId } = await placeOrder()({ idempotencyKey: `saga-${++n}-${randomUUID()}`, lines, simulate });
   return orderId;
 }
 
-/** Every command that reached inventory.commands (nothing consumes them here), in arrival order. */
-const commands: { body: ReturnType<typeof reserveStockSchema.parse>; key: string }[] = [];
+/** Every command that reached a service's command queue (nothing consumes them here), in arrival order. */
+const commands: (MessageEnvelope & { key: string })[] = [];
+const sentFor = (orderId: string) => commands.filter((c) => c.orderId === orderId);
 
-/** The commands sent for an order, once at least one has arrived. */
-async function commandsFor(orderId: string) {
-  const found = await waitFor(async () => {
-    const mine = commands.filter((c) => c.body.orderId === orderId);
-    return mine.length > 0 ? mine : undefined;
-  });
-  return { commands: found.map((c) => c.body), keys: found.map((c) => c.key) };
+/** The commands sent for an order, once at least `count` have arrived. */
+async function commandsFor(orderId: string, count = 1) {
+  return waitFor(async () => (sentFor(orderId).length >= count ? sentFor(orderId) : undefined));
 }
 
 /**
@@ -90,7 +94,8 @@ async function settled(): Promise<void> {
   await commandsFor(await place());
 }
 
-const reply = (type: string, orderId: string, payload: unknown, messageId: string = randomUUID()): MessageEnvelope => ({
+type Sender = 'inventory-service' | 'payment-service';
+const reply = (type: string, orderId: string, payload: unknown, sender: Sender, messageId: string = randomUUID()): MessageEnvelope => ({
   messageId,
   schemaVersion: 1,
   type,
@@ -98,27 +103,60 @@ const reply = (type: string, orderId: string, payload: unknown, messageId: strin
   correlationId: orderId,
   causationId: randomUUID(),
   occurredAt: new Date().toISOString(),
-  actor: { kind: 'system', id: 'inventory-service' },
+  actor: { kind: 'system', id: sender },
   payload,
 });
-const replyKeys: Record<string, string> = { StockReserved: routingKeys.stockReserved, OutOfStock: routingKeys.outOfStock };
+const replyKeys: Record<string, string> = {
+  StockReserved: routingKeys.stockReserved,
+  OutOfStock: routingKeys.outOfStock,
+  StockCommitted: routingKeys.stockCommitted,
+  PaymentSucceeded: paymentRoutingKeys.paymentSucceeded,
+  PaymentDeclined: paymentRoutingKeys.paymentDeclined,
+};
 const sendReply = (m: MessageEnvelope) => publishMessage(rabbit.channel, topo.exchanges.replies, replyKeys[m.type]!, m);
+
+const RESERVATION = '22222222-2222-4222-8222-222222222222';
+const PAYMENT = '33333333-3333-4333-8333-333333333333';
 const reserved = (orderId: string, messageId?: string) =>
-  reply('StockReserved', orderId, { reservationId: randomUUID() }, messageId);
+  reply('StockReserved', orderId, { reservationId: RESERVATION }, 'inventory-service', messageId);
 const outOfStock = (orderId: string, messageId?: string) =>
-  reply('OutOfStock', orderId, { missingLines: [{ sku: 'SKU-WIDGET', requested: 2, available: 0 }] }, messageId);
+  reply('OutOfStock', orderId, { missingLines: [{ sku: 'SKU-WIDGET', requested: 2, available: 0 }] }, 'inventory-service', messageId);
+const paid = (orderId: string, amount = 1, messageId?: string) =>
+  reply('PaymentSucceeded', orderId, { paymentId: PAYMENT, amount }, 'payment-service', messageId);
+const declined = (orderId: string) => reply('PaymentDeclined', orderId, { reason: 'card_declined' }, 'payment-service');
+const committed = (orderId: string, messageId?: string) =>
+  reply('StockCommitted', orderId, { reservationId: RESERVATION }, 'inventory-service', messageId);
+
 const history = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
+const reaches = (orderId: string, type: string) => waitFor(async () => (await history(orderId)).includes(type));
+
+/** Drive a new order through replies up to a step. */
+async function orderAt(step: 'reserved' | 'paid' | 'confirmed', simulate: SimulationMode = 'success') {
+  const orderId = await place(undefined, simulate);
+  await commandsFor(orderId);
+  await sendReply(reserved(orderId));
+  await reaches(orderId, 'StockReserved');
+  if (step === 'reserved') return orderId;
+  await sendReply(paid(orderId));
+  await reaches(orderId, 'PaymentSucceeded');
+  if (step === 'paid') return orderId;
+  await sendReply(committed(orderId));
+  await reaches(orderId, 'OrderConfirmed');
+  return orderId;
+}
+
+const typesSent = (orderId: string) => sentFor(orderId).map((c) => c.type);
 
 describe('placing an order sends the reserve command', () => {
   it('publishes exactly one ReserveStock for the order, caused by OrderPlaced, with its lines', async () => {
     const orderId = await place();
     await settled();
-    const { commands: sent, keys } = await commandsFor(orderId);
+    const sent = sentFor(orderId);
     expect(sent).toHaveLength(1);
-    expect(keys).toEqual([routingKeys.reserveStock]);
     const [placed] = await readStream(db.pool, orderId);
     expect(sent[0]).toMatchObject({
       type: 'ReserveStock',
+      key: routingKeys.reserveStock,
       orderId,
       correlationId: orderId,
       causationId: placed!.eventId,
@@ -135,21 +173,29 @@ describe('placing an order sends the reserve command', () => {
 });
 
 describe('stock reserved reply', () => {
-  it('records StockReserved caused by the reply, sends no further command, and reaches the stream', async () => {
-    const orderId = await place();
+  it('records StockReserved caused by the reply, charges the total in the requested mode, and reaches the stream', async () => {
+    const orderId = await place(undefined, 'flaky');
     await commandsFor(orderId);
     const r = reserved(orderId);
     await sendReply(r);
-    await waitFor(async () => (await history(orderId)).includes('StockReserved'));
-    await settled();
+    await reaches(orderId, 'StockReserved');
+    const [, charge] = await commandsFor(orderId, 2);
 
     const events = await readStream(db.pool, orderId);
     expect(events.map((e) => [e.version, e.type])).toEqual([[1, 'OrderPlaced'], [2, 'StockReserved']]);
     const parsed = stockReservedEventSchema.parse(events[1]);
     expect(parsed.causationId).toBe(r.messageId);
     expect(parsed.actor).toEqual({ kind: 'system', id: 'inventory-service' });
-    expect(parsed.payload.reservationId).toBe((r.payload as { reservationId: string }).reservationId);
-    expect(commands.filter((c) => c.body.orderId === orderId)).toHaveLength(1); // the reply sent no further command
+    expect(parsed.payload.reservationId).toBe(RESERVATION);
+
+    const total = 2 * seedCatalogue['SKU-WIDGET']! + seedCatalogue['SKU-GADGET']!;
+    expect(charge).toMatchObject({
+      type: 'ChargePayment',
+      key: paymentRoutingKeys.chargePayment,
+      causationId: r.messageId,
+      actor: { kind: 'system', id: 'order-service' },
+      payload: { amount: total, simulate: 'flaky' },
+    });
 
     const inStream = await waitFor(async () => {
       const entries = await rd.redis.xrange(rd.stream, '-', '+');
@@ -160,16 +206,68 @@ describe('stock reserved reply', () => {
 });
 
 describe('out of stock reply', () => {
-  it('records OrderRejected with the missing lines', async () => {
+  it('records OrderRejected with the missing lines and charges nothing', async () => {
     const orderId = await place([{ sku: 'SKU-SOLDOUT', qty: 1 }]);
     await commandsFor(orderId);
     await sendReply(outOfStock(orderId));
-    await waitFor(async () => (await history(orderId)).includes('OrderRejected'));
+    await reaches(orderId, 'OrderRejected');
+    await settled();
     const rejected = orderRejectedEventSchema.parse((await readStream(db.pool, orderId))[1]);
     expect(rejected.payload).toEqual({
       reason: 'out_of_stock',
       missingLines: [{ sku: 'SKU-WIDGET', requested: 2, available: 0 }],
     });
+    expect(typesSent(orderId)).toEqual(['ReserveStock']);
+  });
+});
+
+describe('payment succeeded reply', () => {
+  it('records PaymentSucceeded with the payment and amount, and commits the reservation', async () => {
+    const orderId = await orderAt('reserved');
+    const r = paid(orderId, 4_999);
+    await sendReply(r);
+    await reaches(orderId, 'PaymentSucceeded');
+    const [, , commit] = await commandsFor(orderId, 3);
+
+    const event = paymentSucceededEventSchema.parse((await readStream(db.pool, orderId))[2]);
+    expect(event).toMatchObject({ version: 3, causationId: r.messageId, actor: { kind: 'system', id: 'payment-service' } });
+    expect(event.payload).toEqual({ paymentId: PAYMENT, amount: 4_999 });
+    expect(commit).toMatchObject({
+      type: 'CommitStock',
+      key: routingKeys.commitStock,
+      causationId: r.messageId,
+      payload: { reservationId: RESERVATION },
+    });
+  });
+});
+
+describe('stock committed reply', () => {
+  it('records StockCommitted and OrderConfirmed with the total, and sends nothing more', async () => {
+    const orderId = await orderAt('confirmed');
+    await settled();
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => [e.version, e.type])).toEqual([
+      [1, 'OrderPlaced'],
+      [2, 'StockReserved'],
+      [3, 'PaymentSucceeded'],
+      [4, 'StockCommitted'],
+      [5, 'OrderConfirmed'],
+    ]);
+    expect(stockCommittedEventSchema.parse(events[3]).payload).toEqual({ reservationId: RESERVATION });
+    const total = 2 * seedCatalogue['SKU-WIDGET']! + seedCatalogue['SKU-GADGET']!;
+    expect(orderConfirmedEventSchema.parse(events[4]).payload).toEqual({ total });
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock']);
+  });
+});
+
+describe('payment declined reply', () => {
+  it('leaves the order as it is for now: compensation is a later slice', async () => {
+    const orderId = await orderAt('reserved');
+    await sendReply(declined(orderId));
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment']);
+    expect((await rabbit.channel.checkQueue(deadLetterQueueName(topo.queues.orderReplies))).messageCount).toBe(0);
   });
 });
 
@@ -180,21 +278,42 @@ describe('duplicate and late replies', () => {
     const r = reserved(orderId);
     await sendReply(r);
     await sendReply(r);
-    await waitFor(async () => (await history(orderId)).includes('StockReserved'));
+    await reaches(orderId, 'StockReserved');
     await settled();
     expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment']);
     expect(Number((await db.pool.query('SELECT count(*) FROM inbox WHERE message_id = $1', [r.messageId])).rows[0].count)).toBe(1);
   });
 
-  it('ignores a different reply that arrives after the order already moved on', async () => {
-    const orderId = await place();
-    await commandsFor(orderId);
-    await sendReply(reserved(orderId));
-    await waitFor(async () => (await history(orderId)).includes('StockReserved'));
-    await sendReply(outOfStock(orderId));
+  it('sends one CommitStock however often the payment reply is delivered', async () => {
+    const orderId = await orderAt('reserved');
+    const r = paid(orderId);
+    await sendReply(r);
+    await sendReply(r);
+    await sendReply(paid(orderId)); // a different message for a step that already happened
+    await reaches(orderId, 'PaymentSucceeded');
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentSucceeded']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock']);
+  });
+
+  it.each([
+    ['an out-of-stock reply after the stock was reserved', (id: string) => outOfStock(id)],
+    ['a commit reply before the payment', (id: string) => committed(id)],
+  ])('ignores %s', async (_name, lateReply) => {
+    const orderId = await orderAt('reserved');
+    await sendReply(lateReply(orderId));
     await settled();
     expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment']);
     expect((await rabbit.channel.checkQueue(deadLetterQueueName(topo.queues.orderReplies))).messageCount).toBe(0);
+  });
+
+  it('ignores a duplicate commit reply after the order is confirmed', async () => {
+    const orderId = await orderAt('confirmed');
+    await sendReply(committed(orderId));
+    await settled();
+    expect((await history(orderId)).filter((t) => t === 'OrderConfirmed')).toHaveLength(1);
   });
 });
 
@@ -203,9 +322,13 @@ describe('failures', () => {
     const r = reserved(randomUUID());
     await sendReply(r);
     const dlq = deadLetterQueueName(topo.queues.orderReplies);
-    await waitFor(async () => (await rabbit.channel.checkQueue(dlq)).messageCount === 1, 5000, 20);
-    const dead = await rabbit.channel.get(dlq, { noAck: true });
-    if (!dead) throw new Error('expected a dead letter');
+    const dead = await waitFor(async () => {
+      for (;;) {
+        const m = await rabbit.channel.get(dlq, { noAck: true });
+        if (!m) return undefined;
+        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
+      }
+    }, 5000, 20);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'order-service', 'x-attempt': 4 });
   });
 });

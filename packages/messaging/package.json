@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@dop/contracts": "workspace:*",
     "@dop/db": "workspace:*",
     "@dop/outbox": "workspace:*",
     "amqplib": "^2.4.4"

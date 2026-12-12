@@ -1,37 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import {
-  EVENT_SCHEMA_VERSION,
-  routingKeys,
-  type MessageEnvelope,
-  type MissingLine,
-  type ReserveStock,
-} from '@dop/contracts';
+import type { MissingLine, ReserveStock } from '@dop/contracts';
 import type { PoolClient } from '@dop/db';
 import { enqueue } from '@dop/outbox';
-
-const SERVICE = 'inventory-service';
-
-type ReplyBody =
-  | { type: 'StockReserved'; payload: { reservationId: string } }
-  | { type: 'OutOfStock'; payload: { missingLines: MissingLine[] } };
-
-const replyRoutingKeys = { StockReserved: routingKeys.stockReserved, OutOfStock: routingKeys.outOfStock } as const;
-
-/** The outbox row for a reply to a command; the type decides the routing key, so the two cannot disagree. */
-function replyRow(command: ReserveStock, { type, payload }: ReplyBody) {
-  const message: MessageEnvelope = {
-    messageId: randomUUID(),
-    schemaVersion: EVENT_SCHEMA_VERSION,
-    type,
-    orderId: command.orderId,
-    correlationId: command.correlationId,
-    causationId: command.messageId,
-    occurredAt: new Date().toISOString(),
-    actor: { kind: 'system', id: SERVICE },
-    payload,
-  };
-  return { destination: 'rabbit', routingKey: replyRoutingKeys[type], message };
-}
+import { replyRow } from './replies';
 
 /**
  * Reserve every line of an order or none, in the caller's transaction, and queue the reply

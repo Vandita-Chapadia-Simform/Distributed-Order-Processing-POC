@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { orderPlaced, orderRejected, stockReserved } from './fixtures';
-import { applyEvent } from './projection';
+import { orderConfirmed, orderPlaced, orderRejected, paymentSucceeded, stockCommitted, stockReserved } from './fixtures';
+import { applyEvent, toTimelineEntry } from './projection';
 
 describe('order summary projection', () => {
   it('builds the summary from OrderPlaced', () => {
@@ -33,7 +33,30 @@ describe('order summary projection', () => {
     expect(applyEvent(placed, orderRejected(placed.orderId))).toEqual({ ...placed, status: 'Rejected', version: 2 });
   });
 
+  it('follows the order through Paid and StockCommitted to Confirmed', () => {
+    const placed = applyEvent(null, orderPlaced())!;
+    const id = placed.orderId;
+    const paid = applyEvent(placed, paymentSucceeded(id))!;
+    expect(paid).toMatchObject({ status: 'Paid', version: 3 });
+    const committed = applyEvent(paid, stockCommitted(id))!;
+    expect(committed).toMatchObject({ status: 'Paid', version: 4 }); // committed, confirmation follows
+    expect(applyEvent(committed, orderConfirmed(id))).toMatchObject({ status: 'Confirmed', version: 5 });
+  });
+
   it('rejects an OrderPlaced with a malformed payload', () => {
     expect(() => applyEvent(null, orderPlaced({ payload: { nope: true } }))).toThrow();
+  });
+});
+
+describe('order timeline entries', () => {
+  it('records what happened, who did it and when, for any event', () => {
+    const event = paymentSucceeded('11111111-1111-4111-8111-111111111111');
+    expect(toTimelineEntry(event)).toEqual({
+      version: 3,
+      type: 'PaymentSucceeded',
+      actor: { kind: 'system', id: 'payment-service' },
+      occurredAt: '2026-12-13T10:00:02.000Z',
+      payload: event.payload,
+    });
   });
 });

@@ -1,8 +1,8 @@
-import { type HealthResponse, type OrderSummary } from '@dop/contracts';
+import { type HealthResponse, type OrderSummary, type OrderTimeline } from '@dop/contracts';
 import type { Pool } from '@dop/db';
 import Fastify from 'fastify';
 import { z } from 'zod';
-import { toSummary } from './projection';
+import { readTimeline, toSummary } from './projection';
 
 export interface AppOptions {
   serviceName: string;
@@ -27,6 +27,17 @@ export function buildApp({ serviceName, pool }: AppOptions) {
         return reply.code(404).header('Retry-After', '1').send({ error: 'not_found', message: 'Order not visible yet, retry shortly' });
       }
       return toSummary(rows[0]);
+    });
+
+    app.get('/orders/:id/timeline', async (req, reply): Promise<OrderTimeline | void> => {
+      const params = idParam.safeParse(req.params);
+      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
+
+      const timeline = await readTimeline(pool, params.data.id);
+      if (!timeline) {
+        return reply.code(404).header('Retry-After', '1').send({ error: 'not_found', message: 'Order not visible yet, retry shortly' });
+      }
+      return timeline;
     });
   }
 

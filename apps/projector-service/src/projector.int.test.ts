@@ -1,9 +1,9 @@
-import { ORDER_EVENTS_STREAM, orderSummarySchema } from '@dop/contracts';
+import { ORDER_EVENTS_STREAM, orderSummarySchema, orderTimelineSchema } from '@dop/contracts';
 import { publishEvent } from '@dop/streams';
 import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
-import { orderPlaced, orderRejected, stockReserved } from './fixtures';
+import { orderConfirmed, orderPlaced, orderRejected, paymentSucceeded, stockCommitted, stockReserved } from './fixtures';
 import { projectorMigrations } from './migrations';
 import { GapError, handleEvent, startProjector, type RunningProjector } from './projection';
 
@@ -91,6 +91,53 @@ describe('order status through the stream', () => {
     await publishEvent(rd.redis, rd.stream, placed);
     await publishEvent(rd.redis, rd.stream, orderRejected(placed.streamId));
     await waitFor(async () => (await statusOf(placed.streamId)) === 'Rejected');
+  });
+});
+
+describe('GET /orders/:id/timeline', () => {
+  const timeline = (id: string) => app.inject({ method: 'GET', url: `/orders/${id}/timeline` });
+
+  it('lists every event in order with who, what and when, up to Confirmed', async () => {
+    const placed = orderPlaced();
+    const id = placed.streamId;
+    const events = [placed, stockReserved(id), paymentSucceeded(id), stockCommitted(id), orderConfirmed(id)];
+    for (const event of events) await publishEvent(rd.redis, rd.stream, event);
+
+    const res = await waitFor(async () => {
+      const r = await timeline(id);
+      return r.statusCode === 200 && r.json().entries.length === 5 ? r : false;
+    });
+    const parsed = orderTimelineSchema.parse(res.json());
+    expect(parsed.orderId).toBe(id);
+    expect(parsed.entries.map((e) => [e.version, e.type, e.actor.id])).toEqual([
+      [1, 'OrderPlaced', 'c1'],
+      [2, 'StockReserved', 'inventory-service'],
+      [3, 'PaymentSucceeded', 'payment-service'],
+      [4, 'StockCommitted', 'inventory-service'],
+      [5, 'OrderConfirmed', 'inventory-service'],
+    ]);
+    expect(parsed.entries[2]).toMatchObject({ occurredAt: '2026-12-13T10:00:02.000Z', payload: events[2]!.payload });
+    expect(orderSummarySchema.parse((await get(id)).json()).status).toBe('Confirmed');
+  });
+
+  it('answers 404 with Retry-After until the projection has caught up, and 400 for a bad id', async () => {
+    const early = await timeline(orderPlaced().streamId);
+    expect(early.statusCode).toBe(404);
+    expect(Number(early.headers['retry-after'])).toBeGreaterThan(0);
+    expect((await timeline('nope')).statusCode).toBe(400);
+  });
+
+  it('shows each event once however often it is delivered', async () => {
+    const event = orderPlaced();
+    await handleEvent(db.pool, event);
+    await handleEvent(db.pool, event);
+    expect(orderTimelineSchema.parse((await timeline(event.streamId)).json()).entries).toHaveLength(1);
+  });
+
+  it('records the timeline entry in the same transaction as the read model: a failure leaves neither', async () => {
+    const bad = orderPlaced({ payload: { nope: true } });
+    await expect(handleEvent(db.pool, bad)).rejects.toThrow();
+    expect((await db.pool.query('SELECT 1 FROM order_timeline WHERE stream_id = $1', [bad.streamId])).rowCount).toBe(0);
   });
 });
 

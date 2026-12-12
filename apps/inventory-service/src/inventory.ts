@@ -1,8 +1,27 @@
-import { reserveStockSchema } from '@dop/contracts';
-import type { Pool } from '@dop/db';
+import { commitStockSchema, reserveStockSchema } from '@dop/contracts';
+import type { Pool, PoolClient } from '@dop/db';
 import { consumeQueue, declareTopology, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
 import { createRelay } from '@dop/outbox';
+import { z } from 'zod';
+import { commitStock } from './commit';
 import { reserveStock } from './reserve';
+
+const commandSchema = z.discriminatedUnion('type', [reserveStockSchema, commitStockSchema]);
+type Command = z.infer<typeof commandSchema>;
+
+/** Route a command to its handler. A command type added to commandSchema fails to compile until it is handled here. */
+function handle(client: PoolClient, command: Command): Promise<void> {
+  switch (command.type) {
+    case 'ReserveStock':
+      return reserveStock(client, command);
+    case 'CommitStock':
+      return commitStock(client, command);
+    default: {
+      const unhandled: never = command;
+      throw new Error(`Unhandled command: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
 
 export interface InventoryOptions {
   pool: Pool;
@@ -38,8 +57,8 @@ export async function startInventory({ pool, rabbit, topology, relayPollMs = 200
     retryDelaysMs: topology.spec.retryDelaysMs,
     onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.inventoryCommands}`)),
     handler: async (raw) => {
-      const command = reserveStockSchema.parse(raw);
-      await processOnce(pool, 'inventory-service', command.messageId, (client) => reserveStock(client, command));
+      const command = commandSchema.parse(raw);
+      await processOnce(pool, 'inventory-service', command.messageId, (client) => handle(client, command));
     },
   });
 

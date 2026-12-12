@@ -7,6 +7,7 @@ import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
+import { readStream } from './eventstore';
 import { orderMigrations } from './migrations';
 import { createPlaceOrder } from './place-order';
 import { startOrderRuntime } from './runtime';
@@ -46,7 +47,11 @@ const runtime = await startOrderRuntime({
   onLost: exitOnLostBroker,
 });
 
-const app = buildApp({ serviceName: 'order-service', placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }) });
+const app = buildApp({
+  serviceName: 'order-service',
+  placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }),
+  readEvents: (orderId) => readStream(pool, orderId),
+});
 
 const shutdown = async () => {
   await runtime.stop();

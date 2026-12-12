@@ -98,6 +98,22 @@ describe('declareTopology', () => {
     await drain(topo.queues.orderReplies);
   });
 
+  it('routes each service its own commands: payment.* to payment.commands, inventory.* to inventory.commands', async () => {
+    const payment = topo.queues.paymentCommands;
+    for (const tier of [1, 2, 3]) await rabbit.channel.checkQueue(retryQueueName(payment, tier));
+    await rabbit.channel.checkQueue(deadLetterQueueName(payment));
+
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'payment.charge', msg());
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.commit', msg());
+    await publishMessage(rabbit.channel, topo.exchanges.replies, 'payment.succeeded', msg());
+    await waitFor(async () => (await rabbit.channel.checkQueue(payment)).messageCount === 1);
+    await waitFor(async () => (await rabbit.channel.checkQueue(work)).messageCount === 1);
+    await waitFor(async () => (await rabbit.channel.checkQueue(topo.queues.orderReplies)).messageCount === 1);
+    await drain(payment);
+    await drain(work);
+    await drain(topo.queues.orderReplies);
+  });
+
   it('is idempotent: declaring twice changes nothing', async () => {
     await declareTopology(rabbit.channel, topo.spec);
     await declareTopology(rabbit.channel, topo.spec);

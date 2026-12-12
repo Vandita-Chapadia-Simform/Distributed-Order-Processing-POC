@@ -1,14 +1,26 @@
-import { ANONYMOUS_CUSTOMER_ID, placeOrderRequestSchema, type HealthResponse, type PlaceOrderResponse } from '@dop/contracts';
+import {
+  ANONYMOUS_CUSTOMER_ID,
+  placeOrderRequestSchema,
+  type EventEnvelope,
+  type HealthResponse,
+  type OrderEventsResponse,
+  type PlaceOrderResponse,
+} from '@dop/contracts';
 import Fastify from 'fastify';
+import { z } from 'zod';
 import { DomainError } from './domain/order';
 import { IdempotencyKeyReusedError, type PlaceOrderUseCase } from './place-order';
 
 export interface AppOptions {
   serviceName: string;
   placeOrder?: PlaceOrderUseCase;
+  /** Reads the raw event stream of an order; enables the admin audit endpoint. */
+  readEvents?: (orderId: string) => Promise<EventEnvelope[]>;
 }
 
-export function buildApp({ serviceName, placeOrder }: AppOptions) {
+const idParam = z.object({ id: z.uuid() });
+
+export function buildApp({ serviceName, placeOrder, readEvents }: AppOptions) {
   const app = Fastify({ logger: false });
 
   app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
@@ -36,6 +48,16 @@ export function buildApp({ serviceName, placeOrder }: AppOptions) {
         if (err instanceof DomainError) return reply.code(422).send({ error: err.code, message: err.message });
         throw err;
       }
+    });
+  }
+
+  if (readEvents) {
+    app.get('/admin/orders/:id/events', async (req, reply): Promise<OrderEventsResponse | void> => {
+      const params = idParam.safeParse(req.params);
+      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
+      const events = await readEvents(params.data.id);
+      if (events.length === 0) return reply.code(404).send({ error: 'not_found', message: 'No such order' });
+      return { orderId: params.data.id, events };
     });
   }
 

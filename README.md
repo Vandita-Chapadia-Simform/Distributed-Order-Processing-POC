@@ -12,7 +12,8 @@ pnpm up           # infra + services (Compose profile "apps"); waits until healt
 curl localhost:3001/health   # order-service (command side)
 curl localhost:3002/health   # projector-service (query side)
 curl localhost:3003/health   # inventory-service
-./api-tests/order-flow.sh    # place an order, read it back
+curl localhost:3004/health   # payment-service (mock provider)
+./api-tests/order-flow.sh    # place orders and follow them to Confirmed
 pnpm infra:down   # stop everything
 ```
 
@@ -25,6 +26,10 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 | Redis (AOF on) | localhost:6379 |
 | Mailpit | SMTP localhost:1025, UI localhost:8025 |
 
+Order requests choose how the mock payment provider behaves with `simulate`: `success`, `decline`, or `flaky` (fails transiently `FLAKY_FAILURES` times, default 2, then succeeds through the retry tiers). A `decline` order stays `StockReserved` with its stock held until the payment-failure slice (#6) compensates it; `timeout` and `hang` arrive with a later slice. The flaky order confirms after the first two retry tiers, about 12 seconds at the default delays. `FLAKY_FAILURES` may not exceed the number of tiers. Inventory seeds `SKU-WIDGET` (100), `SKU-GADGET` (50), `SKU-RARE` (3) and `SKU-SOLDOUT` (0).
+
+After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
+
 Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECONDITION_FAILED`: RabbitMQ will not redeclare a queue with a different TTL. Delete the `*.retry.*` queues (management UI) or recreate the broker volume first.
 
 ## Checks
@@ -33,7 +38,7 @@ Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECO
 pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
 ```
 
-Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_INVENTORY_DATABASE_URL`, `TEST_REDIS_URL` and `TEST_RABBIT_URL`. Tests use their own prefixed exchanges and queues.
+Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_INVENTORY_DATABASE_URL`, `TEST_PAYMENTS_DATABASE_URL`, `TEST_REDIS_URL` and `TEST_RABBIT_URL`. Tests use their own prefixed exchanges and queues.
 
 ```bash
 ./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)

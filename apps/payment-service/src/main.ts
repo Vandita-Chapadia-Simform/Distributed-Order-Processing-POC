@@ -1,0 +1,56 @@
+import { loadConfig } from '@dop/config';
+import { createPool, migrate } from '@dop/db';
+import { connectRabbit, parseRetryDelays, systemTopology } from '@dop/messaging';
+import { z } from 'zod';
+import { buildApp } from './app';
+import { paymentMigrations } from './migrations';
+import { startPayment } from './payment';
+import { assertFlakyCanSucceed, DEFAULT_FLAKY_FAILURES, mockProvider } from './provider';
+
+const config = loadConfig(
+  z.object({
+    PORT: z.coerce.number().int().positive().default(3004),
+    HOST: z.string().default('0.0.0.0'),
+    DATABASE_URL: z.string().min(1),
+    AMQP_URL: z.string().min(1),
+    RETRY_DELAYS_MS: z.string().optional(),
+    /** How many delivery attempts of a `flaky` charge fail before it succeeds. */
+    FLAKY_FAILURES: z.coerce.number().int().nonnegative().default(DEFAULT_FLAKY_FAILURES),
+  }),
+);
+
+/** Without RabbitMQ this service can neither consume nor publish: exit so the orchestrator restarts it. */
+const exitOnLostBroker = (err: Error) => {
+  console.error('lost RabbitMQ, exiting:', err);
+  process.exit(1);
+};
+
+const retryDelaysMs = parseRetryDelays(config.RETRY_DELAYS_MS);
+assertFlakyCanSucceed(config.FLAKY_FAILURES, retryDelaysMs.length);
+
+const pool = createPool(config.DATABASE_URL);
+const applied = await migrate(pool, paymentMigrations());
+if (applied.length > 0) console.log(`payment-service applied migrations: ${applied.join(', ')}`);
+
+const payment = await startPayment({
+  pool,
+  rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
+  topology: systemTopology({ retryDelaysMs }),
+  provider: mockProvider({ flakyFailures: config.FLAKY_FAILURES }),
+  onError: (err) => console.error('outbox relay error:', err),
+  onLost: exitOnLostBroker,
+});
+
+const app = buildApp({ serviceName: 'payment-service' });
+
+const shutdown = async () => {
+  await payment.stop();
+  await app.close();
+  await pool.end();
+  process.exit(0);
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+await app.listen({ port: config.PORT, host: config.HOST });
+console.log(`payment-service listening on ${config.HOST}:${config.PORT}`);
