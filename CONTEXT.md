@@ -1,0 +1,105 @@
+# Distributed Order Processing
+
+A proof-of-concept system that takes customer orders through stock reservation, payment and confirmation asynchronously, with a full audit history of every order.
+
+## Language
+
+**Order**:
+A customer's request to buy one or more lines of goods, tracked from placement to a terminal outcome.
+_Avoid_: Purchase, transaction, basket
+
+**Order line**:
+One SKU and quantity within an Order, with the unit price fixed at placement.
+_Avoid_: Item, product row
+
+**SKU**:
+The identifier of a sellable good in the seeded catalogue.
+_Avoid_: Product ID, article
+
+**Order history**:
+The ordered, append-only record of everything that happened to an Order, including who caused it and when.
+_Avoid_: Audit log, changelog
+
+**Actor**:
+The party responsible for a change: a customer, a system service, or an operator.
+_Avoid_: User, caller
+
+**Reservation**:
+Stock set aside for an Order, all lines or none.
+_Avoid_: Hold, allocation
+
+**Commit** (of a Reservation):
+Turning a Reservation into permanently sold stock.
+_Avoid_: Finalise, deduct
+
+**Release** (of a Reservation):
+Returning reserved or committed stock to availability because the Order will not complete.
+_Avoid_: Unreserve, restock
+
+**Payment**:
+A charge made for an Order through the mock provider.
+_Avoid_: Transaction, charge record
+
+**Refund**:
+Returning a successful Payment to the customer.
+_Avoid_: Reversal, chargeback
+
+**Late payment**:
+A successful Payment that arrives after its Order has expired or been cancelled.
+_Avoid_: Orphan payment
+
+**Payment deadline**:
+The time within which a Payment must report back before the Order expires.
+_Avoid_: Payment timeout (that is the simulated provider mode)
+
+**Simulation mode**:
+The mock provider behaviour requested on an Order: success, decline, timeout, hang or flaky.
+_Avoid_: Test flag, fault mode
+
+## Order lifecycle
+
+**Saga**:
+The sequence of steps and compensations that carries an Order from placement to a terminal outcome.
+_Avoid_: Workflow, flow
+
+**Compensation**:
+A step that undoes an earlier saga step (Release, Refund).
+_Avoid_: Rollback, undo
+
+**Terminal state**:
+An Order state from which nothing further happens: Confirmed, Rejected, PaymentFailed, Expired or Cancelled.
+_Avoid_: Final status
+
+**Transient state**:
+An Order state that waits for a compensation to finish: Cancelling, Expiring or ReleasingStock.
+_Avoid_: Pending state
+
+## Messaging
+
+**Command**:
+A message asking one service to do something, such as reserve stock.
+_Avoid_: Request, job
+
+**Reply**:
+A message a service sends back to the Order saga reporting the outcome of a Command.
+_Avoid_: Response, ack
+
+**Domain event**:
+A fact about an Order recorded in its history and fanned out to read-side consumers.
+_Avoid_: Notification, message
+
+**Dead letter**:
+A message or job that exhausted its retries, or was never processable, and is parked for an operator.
+_Avoid_: Failed message, poison (poison is one cause)
+
+**Replay** (of a Dead letter):
+An operator putting a Dead letter back into circulation after the cause is fixed.
+_Avoid_: Retry (retry is automatic)
+
+**Projection**:
+A read model built from Domain events to answer queries.
+_Avoid_: View, report table
+
+**Operator**:
+A person running the system who inspects and replays Dead letters.
+_Avoid_: Admin, support user

@@ -1,0 +1,475 @@
+# Distributed Order Processing: POC Design
+
+Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; the hard-to-reverse decisions are in `docs/adr/`.
+
+## 0. Decisions at a glance
+
+| Concern | Decision |
+|---|---|
+| Services | `order-service`, `payment-service`, `inventory-service`, `notification-service`, `projector-service`, `ops-api` |
+| Data | One Postgres container, one database + role per service (`orders`, `payments`, `inventory`, `notifications`, `projections`); `ops-api` has none |
+| Event Sourcing | Order aggregate only; optimistic concurrency on `(stream_id, version)` |
+| CQRS | Command side = `order-service`; query side = `projector-service` (read models + GET API) |
+| Saga | Orchestrated by `order-service`; reserve, charge, commit, confirm; one outstanding command per order |
+| RabbitMQ | Commands and replies; topic exchanges `commands` and `replies`; TTL retry tiers and DLQ per work queue |
+| Redis Streams | `orders.events`: domain events to consumer groups (`projector`, `notifications`, optional `analytics`); AOF on, never trimmed |
+| BullMQ | `payment-deadline` (order-service, delayed 30s) and `send-email` (notification-service) |
+| Reliability | Outbox per service, inbox per consumer, at-least-once everywhere |
+| Stack | Node + TS, pnpm workspaces, Fastify, Zod, pg + Kysely + SQL migrations, amqplib, ioredis, BullMQ, Vitest + Testcontainers |
+
+## 1. Services
+
+### order-service (command side and saga)
+- **Responsibility:** accept orders, own the Order aggregate and the saga, schedule the payment deadline.
+- **Owned data:** `orders` DB: `events` (event store), `idempotency_keys`, `outbox`, `inbox`, static price catalogue (seed file).
+- **API (commands):** `POST /orders` (requires `Idempotency-Key`; optional `X-Customer-Id`; body `{lines:[{sku,qty}], simulate}`; returns `202 {orderId}`), `POST /orders/:id/cancel`, `GET /admin/orders/:id/events` (raw stream, audit).
+- **Consumes:** replies from `order.replies`; `payment-deadline` jobs.
+- **Publishes:** order domain events to Stream; commands to RabbitMQ.
+
+### inventory-service
+- **Responsibility:** stock levels and reservations.
+- **Owned data:** `inventory` DB: `stock(sku, on_hand, reserved)`, `reservations(order_id, status, lines)`, `inbox`, `outbox`. Seed includes one SKU with `on_hand = 0` and one with a low count.
+- **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`).
+- **Replies out:** `inventory.reserved`, `inventory.out-of-stock`, `inventory.committed`, `inventory.released`.
+
+### payment-service
+- **Responsibility:** charge and refund through the mock `PaymentProvider` port.
+- **Owned data:** `payments` DB: `payments(order_id, status, amount, simulate)`, `inbox`, `outbox`.
+- **Commands in:** `payment.charge` (carries `simulate`), `payment.refund`.
+- **Replies out:** `payment.succeeded`, `payment.declined`, `payment.refunded`.
+- **Simulation modes:** `success`; `decline`; `timeout` (succeeds after 45s, so the late-payment path runs); `hang` (never replies); `flaky` (fails transiently N times, then succeeds). Delays env-configurable.
+
+### notification-service
+- **Responsibility:** turn selected order events into emails.
+- **Owned data:** `notifications` DB: `inbox`, `email_log`.
+- **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`.
+- **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it.
+
+### projector-service (query side)
+- **Responsibility:** build read models and serve GETs.
+- **Owned data:** `projections` DB: `order_summary`, `order_timeline`, `projection_checkpoint(stream_id, last_version)`.
+- **Consumes:** Stream group `projector`. Updates read model and checkpoint in one transaction; skips duplicates, halts and alerts on gaps.
+- **API:** `GET /orders/:id`, `GET /orders/:id/timeline`, `GET /orders` (summary list). If the projection has not caught up: `404` with `Retry-After`.
+- **Commands:** `projector-service rebuild` truncates read models and rewinds the group to `0`.
+
+### ops-api
+- **Responsibility:** operator surface for dead letters. No database access.
+- **API:** list RabbitMQ `*.dlq` messages and BullMQ failed jobs (message id, routing key, attempts, failure reason, payload); replay one or all (max 5 replays each, tracked in `x-replay-count`); discard one (audit-logged with `operator` actor from `X-Operator-Id`); `GET /stats` (queue depths, failed counts).
+- **Transport:** AMQP (`basic.get` then republish) plus the RabbitMQ management HTTP API for depths; BullMQ `Queue` API against a configured list of queue names.
+
+## 2. Architecture
+
+```mermaid
+flowchart LR
+  client([Client])
+  op([Operator])
+
+  subgraph orderSvc[order-service]
+    api[Command API]
+    agg[Order aggregate + saga]
+    relayO[Outbox relay]
+    dl[payment-deadline worker]
+  end
+  subgraph inv[inventory-service]
+    invH[Command handlers]
+    relayI[Outbox relay]
+  end
+  subgraph pay[payment-service]
+    payH[Command handlers + mock provider]
+    relayP[Outbox relay]
+  end
+  subgraph notif[notification-service]
+    nCons[Stream consumer]
+    mail[send-email worker]
+  end
+  subgraph proj[projector-service]
+    pCons[Stream consumer]
+    q[Query API]
+  end
+  ops[ops-api]
+
+  pgO[(orders DB: event store + outbox)]
+  pgI[(inventory DB)]
+  pgP[(payments DB)]
+  pgN[(notifications DB)]
+  pgR[(projections DB)]
+  rmq{{RabbitMQ: commands / replies, retry + DLQ}}
+  redis[(Redis: Stream orders.events + BullMQ)]
+  mp[Mailpit]
+
+  client -->|POST /orders, cancel| api
+  client -->|GET| q
+  api --> agg --> pgO
+  pgO --> relayO
+  relayO -->|events| redis
+  relayO -->|commands| rmq
+  relayO -->|schedule deadline| redis
+  redis -->|deadline job| dl --> agg
+  rmq -->|inventory.*| invH --> pgI
+  pgI --> relayI -->|replies| rmq
+  rmq -->|payment.*| payH --> pgP
+  pgP --> relayP -->|replies| rmq
+  rmq -->|order.replies| agg
+  redis -->|group projector| pCons --> pgR --> q
+  redis -->|group notifications| nCons --> pgN
+  nCons -->|send-email job| redis
+  redis --> mail --> mp
+  op --> ops
+  ops -.->|DLQ| rmq
+  ops -.->|failed jobs| redis
+```
+
+## 3. Order lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> Placed: OrderPlaced
+  Placed --> StockReserved: inventory.reserved
+  Placed --> Rejected: inventory.out-of-stock
+  StockReserved --> Paid: payment.succeeded
+  StockReserved --> ReleasingStock: payment.declined
+  ReleasingStock --> PaymentFailed: inventory.released
+  StockReserved --> Expiring: payment deadline fires
+  Expiring --> Expired: inventory.released
+  Paid --> Confirmed: inventory.committed
+  Placed --> Cancelling: cancel
+  StockReserved --> Cancelling: cancel
+  Paid --> Cancelling: cancel
+  Cancelling --> Cancelled: all compensations done
+  Rejected --> [*]
+  PaymentFailed --> [*]
+  Expired --> [*]
+  Confirmed --> [*]
+  Cancelled --> [*]
+```
+
+Rules that the diagram cannot show:
+- **Cancel from `Confirmed` or any terminal state** is rejected with `409`.
+- **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
+- **Late payment.** `payment.succeeded` arriving in `Expiring`, `Expired` or `Cancelling` records `LatePaymentIgnored` and queues `payment.refund`. The order's state does not change, but an `Expiring`/`Cancelling` order is not terminal until the refund reply also arrives.
+- **Compensation in the DLQ** leaves the order in its transient state until an operator replays it.
+- **Payment deadline** is the only step deadline. Reserve and commit rely on retry, DLQ and operator replay.
+- **Aggregate version checks** resolve races such as a cancel colliding with a reply: the loser reloads and re-decides.
+
+## 4. Sagas
+
+Notation: `OS` order-service, `INV`, `PAY`, `RMQ`, `STR` = Redis Stream, `BQ` = BullMQ. Every arrow out of a service passes through that service's outbox (omitted for brevity); every inbound message is deduplicated through the inbox.
+
+### 4.1 Happy path
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant OS as order-service
+  participant RMQ
+  participant INV
+  participant PAY
+  participant STR as Stream
+  participant P as projector
+  participant N as notification
+  C->>OS: POST /orders (Idempotency-Key)
+  OS->>OS: append OrderPlaced + outbox (stream, inventory.reserve)
+  OS-->>C: 202 {orderId}
+  OS->>STR: OrderPlaced
+  STR->>P: update order_summary/timeline
+  OS->>RMQ: inventory.reserve
+  RMQ->>INV: reserve (all-or-nothing)
+  INV->>RMQ: inventory.reserved
+  RMQ->>OS: reply
+  OS->>OS: append StockReserved + outbox (payment.charge, schedule deadline)
+  OS->>RMQ: payment.charge {simulate: success}
+  RMQ->>PAY: charge
+  PAY->>RMQ: payment.succeeded
+  RMQ->>OS: reply
+  OS->>OS: append PaymentSucceeded + outbox (inventory.commit)
+  OS->>RMQ: inventory.commit
+  RMQ->>INV: commit
+  INV->>RMQ: inventory.committed
+  RMQ->>OS: reply
+  OS->>OS: append StockCommitted, OrderConfirmed
+  OS->>STR: events
+  STR->>N: OrderConfirmed -> send-email job
+```
+
+### 4.2 Payment declined
+
+```mermaid
+sequenceDiagram
+  participant OS as order-service
+  participant RMQ
+  participant PAY
+  participant INV
+  Note over OS: state StockReserved, charge outstanding
+  OS->>RMQ: payment.charge {simulate: decline}
+  RMQ->>PAY: charge
+  PAY->>RMQ: payment.declined
+  RMQ->>OS: reply
+  OS->>OS: append PaymentFailed -> ReleasingStock
+  OS->>RMQ: inventory.release
+  RMQ->>INV: release
+  INV->>RMQ: inventory.released
+  RMQ->>OS: reply
+  OS->>OS: append StockReleased -> state PaymentFailed (terminal)
+  Note over OS: Stream carries PaymentFailed -> email
+```
+
+### 4.3 Out of stock
+
+```mermaid
+sequenceDiagram
+  participant OS as order-service
+  participant RMQ
+  participant INV
+  OS->>RMQ: inventory.reserve
+  RMQ->>INV: reserve (zero-stock SKU)
+  INV->>INV: tx rolls back, nothing reserved
+  INV->>RMQ: inventory.out-of-stock {missing lines}
+  RMQ->>OS: reply
+  OS->>OS: append OrderRejected (terminal)
+  Note over OS: no payment, no compensation needed
+```
+
+### 4.4 Payment timeout (late success, then refund)
+
+```mermaid
+sequenceDiagram
+  participant OS as order-service
+  participant BQ as BullMQ
+  participant RMQ
+  participant PAY
+  participant INV
+  OS->>RMQ: payment.charge {simulate: timeout}
+  OS->>BQ: delayed job payment-deadline:{orderId} (30s)
+  RMQ->>PAY: charge (provider answers after 45s)
+  BQ-->>OS: deadline fires (30s)
+  OS->>OS: still awaiting payment: append PaymentTimedOut -> Expiring
+  OS->>RMQ: inventory.release
+  RMQ->>INV: release
+  INV->>RMQ: inventory.released
+  RMQ->>OS: reply
+  OS->>OS: append StockReleased, OrderExpired (terminal)
+  PAY->>RMQ: payment.succeeded (t = 45s)
+  RMQ->>OS: reply
+  OS->>OS: append LatePaymentIgnored
+  OS->>RMQ: payment.refund
+  RMQ->>PAY: refund
+  PAY->>RMQ: payment.refunded
+  RMQ->>OS: reply
+  OS->>OS: append PaymentRefunded
+```
+
+If the deadline job fires but the order is no longer awaiting payment, the handler is a no-op. With `hang`, only the first half happens (no late success).
+
+### 4.5 Email provider down
+
+```mermaid
+sequenceDiagram
+  participant STR as Stream
+  participant N as notification-service
+  participant BQ as BullMQ send-email
+  participant M as Mailpit
+  participant Op as operator
+  participant OPS as ops-api
+  STR->>N: OrderConfirmed (eventId E)
+  N->>N: inbox(E) insert, ok
+  N->>BQ: add job {jobId: E}
+  BQ->>M: SMTP send
+  M--xBQ: connection refused (docker compose stop mailpit)
+  loop attempts 1..5, exponential 1s base + jitter
+    BQ->>M: retry
+    M--xBQ: refused
+  end
+  Note over BQ: job moves to failed set; order unaffected
+  Op->>M: docker compose start mailpit
+  Op->>OPS: replay failed job
+  OPS->>BQ: job.retry()
+  BQ->>M: SMTP send ok
+```
+
+### 4.6 Poison message
+
+```mermaid
+sequenceDiagram
+  participant S as demo script
+  participant RMQ
+  participant INV as inventory-service
+  participant OPS as ops-api
+  S->>RMQ: publish schema-invalid message to inventory.commands
+  RMQ->>INV: deliver
+  INV->>INV: Zod validation fails (non-retryable)
+  INV->>RMQ: publish to inventory.commands.dlq with x-failure-reason, x-failed-at, x-failed-service
+  INV->>RMQ: ack original
+  Note over INV: no retry tiers used
+  OPS->>RMQ: list DLQ shows reason + payload
+  OPS->>RMQ: discard (operator audit) or replay (cap 5)
+```
+
+A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
+
+## 5. Event catalogue
+
+### 5.1 Envelope (all domain events, in `packages/contracts`)
+
+`eventId`, `schemaVersion`, `type`, `streamId` (= orderId), `version`, `occurredAt`, `correlationId`, `causationId`, `actor: {kind: customer|system|operator, id}`, `payload`.
+
+Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `type`, `orderId`, `correlationId`, `causationId`, `occurredAt`, `actor`, `payload`.
+
+### 5.2 Order domain events (producer: order-service; transport: Redis Stream `orders.events`)
+
+| Event | Consumers | Payload fields |
+|---|---|---|
+| OrderPlaced | projector | lines[{sku,qty,unitPrice}], total, simulate, customerId |
+| StockReserved | projector | reservationId |
+| OrderRejected | projector, notification | reason, missingLines[] |
+| PaymentSucceeded | projector | paymentId, amount |
+| PaymentFailed | projector, notification | reason |
+| PaymentTimedOut | projector | deadlineAt |
+| LatePaymentIgnored | projector | paymentId |
+| PaymentRefunded | projector | paymentId |
+| StockCommitted | projector | reservationId |
+| OrderConfirmed | projector, notification | total |
+| CancellationRequested | projector | reason, fromState |
+| StockReleased | projector | reservationId |
+| OrderExpired | projector, notification | reason |
+| OrderCancelled | projector, notification | reason |
+
+### 5.3 Commands and replies (transport: RabbitMQ)
+
+| Message | Exchange / routing key | Producer | Consumer | Payload fields |
+|---|---|---|---|---|
+| ReserveStock | commands / `inventory.reserve` | order | inventory | orderId, lines[] |
+| CommitStock | commands / `inventory.commit` | order | inventory | orderId, reservationId |
+| ReleaseStock | commands / `inventory.release` | order | inventory | orderId, reservationId |
+| ChargePayment | commands / `payment.charge` | order | payment | orderId, amount, simulate |
+| RefundPayment | commands / `payment.refund` | order | payment | orderId, paymentId, amount |
+| StockReserved (reply) | replies / `inventory.reserved` | inventory | order | orderId, reservationId |
+| OutOfStock (reply) | replies / `inventory.out-of-stock` | inventory | order | orderId, missingLines[] |
+| StockCommitted (reply) | replies / `inventory.committed` | inventory | order | orderId, reservationId |
+| StockReleased (reply) | replies / `inventory.released` | inventory | order | orderId, reservationId |
+| PaymentSucceeded (reply) | replies / `payment.succeeded` | payment | order | orderId, paymentId, amount |
+| PaymentDeclined (reply) | replies / `payment.declined` | payment | order | orderId, reason |
+| PaymentRefunded (reply) | replies / `payment.refunded` | payment | order | orderId, paymentId |
+
+### 5.4 Background jobs (transport: BullMQ)
+
+| Job | Queue | Producer | Consumer | Data |
+|---|---|---|---|---|
+| payment-deadline | `payment-deadline` (delay 30s, `jobId = deadline:{orderId}`) | order-service relay (`schedule` destination) | order-service | orderId |
+| send-email | `send-email` (`jobId = eventId`) | notification-service | notification-service | to, template, orderId |
+
+## 6. Retry and DLQ policy
+
+Delays are env-configurable. Demo defaults are short; production-style values are documented alongside.
+
+| Queue / job | Attempts | Backoff (demo / production-style) | Lands in DLQ when | Replay |
+|---|---|---|---|---|
+| `inventory.commands` | 1 + 3 retries | 2s, 10s, 30s / 5s, 30s, 2m (TTL queues `.retry.1-3`) | handler fails after the 3rd retry, or message is poison (schema invalid, unknown type; skips retries) | ops-api republishes to the original work queue with `x-replay-count + 1`; refuse above 5 |
+| `payment.commands` | same | same | same | same |
+| `order.replies` | same | same | same | same |
+| BullMQ `send-email` | 5 | exponential from 1s, with jitter | attempts exhausted (stays in failed set) | ops-api `job.retry()`; counts toward the cap of 5 |
+| BullMQ `payment-deadline` | 3 | exponential from 1s | attempts exhausted | `job.retry()` |
+
+Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`. `x-attempt` tracks the tier; the broker's `x-death` is not relied on.
+
+Non-retryable (go straight to the DLQ): Zod validation failure, unknown message type, unsupported `schemaVersion`. Business outcomes (out of stock, declined) are normal replies, never failures.
+
+## 7. Idempotency and ordering
+
+| Layer | Mechanism |
+|---|---|
+| HTTP `POST /orders` | Required `Idempotency-Key`; unique constraint; a repeat returns the original `orderId` |
+| Aggregate writes | `expectedVersion` on append; unique `(stream_id, version)` backstop; on conflict the saga reloads and re-decides |
+| RabbitMQ consumers | `inbox(consumer, message_id)` unique; inbox insert and business write in one transaction; duplicate = ack silently. `message_id` is set by the sender and is stable across retries and replays |
+| Stream consumers | notification: inbox on `eventId`, and `jobId = eventId`. projector: transactional `(stream_id, last_version)` checkpoint; `version <= last` skip, `version > last + 1` gap (stop and alert) |
+| Business-level | payments unique on `(order_id, kind)` for charge and refund; reservations unique on `order_id`; release/commit are no-ops if already applied |
+| Publishing | Outbox in the same tx as the state change; one polling relay per service (200ms, `FOR UPDATE SKIP LOCKED`); marks `published_at` after publish, so a crash between publish and mark causes a duplicate, which consumers absorb |
+| Ordering | Per-order order comes from the saga's one-outstanding-command rule and `(stream_id, version)` ordering in the outbox; prefetch 1 is a mitigation, not the guarantee. Replies for different orders may interleave. A single relay per service is required to keep order |
+
+Order-service outbox: one table, `destination` in (`stream`, `rabbit`, `schedule`) plus routing key. Event and command rows are inserted in the same transaction as the append, event row first.
+
+## 8. Repository layout
+
+```
+apps/
+  order-service/        (src/domain: aggregate, saga; src/eventstore; src/api; src/workers)
+  payment-service/      (src/provider: PaymentProvider port + mock)
+  inventory-service/
+  notification-service/
+  projector-service/
+  ops-api/
+packages/
+  contracts/            Zod schemas, envelope, command/reply/event catalogue (runtime dep: zod only)
+  messaging/            amqplib wrapper, declareTopology(), retry/DLQ consumer, failure headers
+  outbox/               writer + polling relay
+  streams/              Redis Streams producer and consumer-group helpers
+  config/               env parsing
+  testing/              Testcontainers fixtures
+infra/
+  docker-compose.yml    infra by default; `--profile apps` adds the services
+  rabbitmq/             definitions
+  postgres/             init SQL: databases and roles
+scripts/demo/           one script per scenario (decline, out-of-stock, timeout, cancel, mailpit-down, poison)
+docs/
+  design/  adr/
+CONTEXT.md
+```
+
+- The event store and Order aggregate live in `order-service`, not a package.
+- `apps/*` must not import each other; enforced by an ESLint boundary rule or `dependency-cruiser` in CI (ADR-0005).
+- Run: `docker compose --profile apps up` for the demo path; `pnpm dev` (tsx) for the inner loop.
+
+## 9. Testing strategy
+
+**Unit (no I/O):** Order aggregate `decide`/`evolve`; saga `nextStep(state, message)` including cancel races and late payment; projector `apply`; retry-tier and backoff calculators; mock provider mode logic; Zod contracts.
+
+**Integration (Testcontainers: Postgres, RabbitMQ, Redis, Mailpit):**
+- event-store append and `expectedVersion` conflict
+- outbox relay, including crash between publish and mark
+- RabbitMQ retry tiers and DLQ with millisecond TTLs, poison to DLQ, failure headers
+- inbox dedupe under duplicate delivery
+- projector against a real Stream: replay from `0`, duplicate, gap, rebuild
+- BullMQ `send-email` against Mailpit, including Mailpit down
+- payment deadline job fire and no-op cases
+- ops-api list, replay (cap), discard
+
+**End-to-end (compose, driven over HTTP):** five scenarios only: happy path; payment decline; out of stock; timeout with late refund; cancel after paid.
+
+Manual acceptance: the scripts in `scripts/demo/`.
+
+## 10. Implementation slices
+
+1. Walking skeleton: compose (Postgres, RabbitMQ, Redis, Mailpit), monorepo, `contracts`, `config`, one health-checked Fastify service, CI for lint, typecheck and boundaries.
+2. Event-sourced order placement: `POST /orders`, idempotency key, aggregate, event store, outbox relay to the Stream, projector, `GET /orders/:id`.
+3. Inventory reservation: `declareTopology()`, `inventory-service`, reserve reply, saga first step, out-of-stock rejection.
+4. Payment and confirmation: `payment-service`, mock provider modes, charge, commit, `Confirmed`, timeline projection.
+5. Payment failure compensation: decline, release, `ReleasingStock`.
+6. Payment timeout and late refund: BullMQ deadline, `Expired`, `LatePaymentIgnored`, refund.
+7. Cancellation: each allowed state, compensation queue, races.
+8. Notifications: Stream consumer group, BullMQ `send-email`, Mailpit.
+9. Retry and DLQ hardening: full tier and poison coverage. Each earlier slice already includes its own retry and idempotency behaviour; this slice only adds the cross-cutting coverage.
+10. `ops-api`.
+11. Replay and rebuild: projector rebuild command, second read model through a new consumer group.
+12. Demo scripts and the five E2E scenarios.
+
+## 11. Out of scope
+
+Snapshots; event upcasting and schema versioning beyond the `schemaVersion` field; multiple relay instances; reservation TTL; order amendment; multi-currency and tax; auth.
+
+## 12. Risks and open questions
+
+**Risks**
+1. **Single relay per service** is a throughput and availability limit; a second instance would break per-stream order.
+2. **Stream as replay source** depends on AOF and no trimming. Production would trim and rebuild from the event store.
+3. **Eventual consistency on reads:** a GET right after `POST` can 404. `?minVersion=` is the known improvement.
+4. **Stuck orders by design:** only payment has a deadline. A down inventory service leaves orders in `Placed` until replay. Generic step deadlines are an extension.
+5. **Release of committed stock** must be correct and idempotent in `inventory-service`; it is the least obvious compensation.
+6. **Dual write to Redis for the `schedule` destination** (deadline job) is outside the Postgres transaction; mitigated by an idempotent `jobId` and at-least-once relay.
+7. **Compensation ordering** (refund then release, one at a time) makes cancel slower than parallel compensation; chosen for the one-outstanding-command invariant.
+8. **Poison replay loops** are bounded only by the cap of 5.
+9. **Process-manager decision must be pure and deterministic,** or at-least-once reply handling can double-emit commands; the version check and outbox dedupe are the safety net.
+
+**Open questions for review**
+1. ADR-0004 adds a third outbox destination, `schedule`, for the payment deadline job; you approved `stream` and `rabbit` only. Confirm, or move scheduling into the saga handler (non-atomic) instead.
+2. Should a refund failure (DLQ) block `Cancelled`/`Expired` from being terminal? Current design: yes, the order stays transient until replayed.
+3. Should `flaky` fail a configurable number of times per order (default 2) or per service lifetime? Proposed: per order.
+4. Should `GET /orders` (list) be in the POC, or only by-id and timeline?
