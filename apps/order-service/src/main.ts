@@ -21,6 +21,8 @@ const config = loadConfig(
     AMQP_URL: z.string().min(1),
     RETRY_DELAYS_MS: z.string().optional(),
     OUTBOX_POLL_MS: z.coerce.number().int().positive().default(200),
+    /** How long a payment may take to answer before its order expires. */
+    PAYMENT_DEADLINE_MS: z.coerce.number().int().positive().default(30_000),
   }),
 );
 
@@ -32,6 +34,8 @@ const exitOnLostBroker = (err: Error) => {
 
 const pool = createPool(config.DATABASE_URL);
 const redis = new Redis(config.REDIS_URL);
+// BullMQ blocks on its connection, so it needs one that never gives up on a request.
+const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
 
 const applied = await migrate(pool, orderMigrations());
 if (applied.length > 0) console.log(`order-service applied migrations: ${applied.join(', ')}`);
@@ -42,6 +46,8 @@ const runtime = await startOrderRuntime({
   topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
   streamPublisher: (row) =>
     publishEvent(redis, ORDER_EVENTS_STREAM, row.message as Parameters<typeof publishEvent>[2]).then(() => undefined),
+  bullConnection,
+  paymentDeadlineMs: config.PAYMENT_DEADLINE_MS,
   relayPollMs: config.OUTBOX_POLL_MS,
   onError: (err) => console.error('order runtime error:', err),
   onLost: exitOnLostBroker,
@@ -58,6 +64,7 @@ const shutdown = async () => {
   await app.close();
   await pool.end();
   redis.disconnect();
+  bullConnection.disconnect();
   process.exit(0);
 };
 process.on('SIGTERM', shutdown);

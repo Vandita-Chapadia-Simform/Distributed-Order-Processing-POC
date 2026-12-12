@@ -28,6 +28,8 @@ jobs:
       - run: docker compose -f infra/docker-compose.yml --profile apps up -d --build --wait
         env:
           RETRY_DELAYS_MS: 200,400,800 # short tiers so the flaky-payment order confirms quickly
+          PAYMENT_DEADLINE_MS: 6000 # short deadline and late reply, so the timeout orders finish quickly
+          TIMEOUT_REPLY_MS: 12000
       - run: ./scripts/check-infra.sh
       - run: curl -fsS localhost:3001/health
       - run: curl -fsS localhost:3002/health

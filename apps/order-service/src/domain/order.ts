@@ -19,6 +19,10 @@ export interface OrderState {
   simulate: SimulationMode;
   reservationId: string | null;
   paymentId: string | null;
+  /** A payment that succeeded after the order stopped waiting for it, until it is refunded. */
+  latePaymentId: string | null;
+  refunded: boolean;
+  stockReleased: boolean;
   version: number;
 }
 
@@ -56,6 +60,22 @@ export interface StockReleased {
   type: 'StockReleased';
   payload: { reservationId: string };
 }
+export interface PaymentTimedOut {
+  type: 'PaymentTimedOut';
+  payload: { deadlineAt: string };
+}
+export interface OrderExpired {
+  type: 'OrderExpired';
+  payload: { reason: string };
+}
+export interface LatePaymentIgnored {
+  type: 'LatePaymentIgnored';
+  payload: { paymentId: string };
+}
+export interface PaymentRefunded {
+  type: 'PaymentRefunded';
+  payload: { paymentId: string };
+}
 export type OrderEvent =
   | OrderPlaced
   | StockReserved
@@ -64,7 +84,11 @@ export type OrderEvent =
   | StockCommitted
   | OrderConfirmed
   | PaymentFailed
-  | StockReleased;
+  | StockReleased
+  | PaymentTimedOut
+  | OrderExpired
+  | LatePaymentIgnored
+  | PaymentRefunded;
 
 // ---- commands: what the aggregate is asked to decide on ----
 
@@ -106,6 +130,16 @@ export interface RecordStockReleased {
   type: 'RecordStockReleased';
   reservationId: string;
 }
+/** The Payment deadline fired: the payment did not answer in time. */
+export interface RecordPaymentTimedOut {
+  type: 'RecordPaymentTimedOut';
+  deadlineAt: string;
+}
+/** The payment reply "refunded", as a command on the aggregate. */
+export interface RecordPaymentRefunded {
+  type: 'RecordPaymentRefunded';
+  paymentId: string;
+}
 export type OrderCommand =
   | PlaceOrder
   | RecordStockReserved
@@ -113,7 +147,9 @@ export type OrderCommand =
   | RecordPaymentSucceeded
   | RecordStockCommitted
   | RecordPaymentDeclined
-  | RecordStockReleased;
+  | RecordStockReleased
+  | RecordPaymentTimedOut
+  | RecordPaymentRefunded;
 
 export type DomainErrorCode = 'unknown_sku' | 'invalid_quantity' | 'order_already_placed' | 'order_not_found';
 
@@ -156,6 +192,14 @@ function placeOrder(state: OrderState | null, command: PlaceOrder, catalogue: Ca
   ];
 }
 
+const orderExpiredEvent: OrderEvent = { type: 'OrderExpired', payload: { reason: 'payment_timeout' } };
+
+/** Expiring or already Expired: the order is no longer waiting for its payment. */
+const isExpiring = (state: OrderState) => state.status === 'Expiring' || state.status === 'Expired';
+
+/** A late payment was recorded and its refund is not done yet. */
+export const refundPending = (state: OrderState) => state.latePaymentId !== null && !state.refunded;
+
 /**
  * Decide which events a command produces. Pure: no I/O, no clock, no ids.
  * A reply that does not fit the order's current step (a duplicate or a late one) records nothing.
@@ -173,9 +217,11 @@ export function decide(state: OrderState | null, command: OrderCommand, catalogu
         ? [{ type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: command.missingLines } }]
         : [];
     case 'RecordPaymentSucceeded':
-      return state.status === 'StockReserved'
-        ? [{ type: 'PaymentSucceeded', payload: { paymentId: command.paymentId, amount: command.amount } }]
-        : [];
+      if (state.status === 'StockReserved') {
+        return [{ type: 'PaymentSucceeded', payload: { paymentId: command.paymentId, amount: command.amount } }];
+      }
+      // The order stopped waiting: this is a Late payment, to be refunded.
+      return isExpiring(state) && !state.latePaymentId ? [{ type: 'LatePaymentIgnored', payload: { paymentId: command.paymentId } }] : [];
     case 'RecordStockCommitted':
       return state.status === 'Paid'
         ? [
@@ -185,8 +231,19 @@ export function decide(state: OrderState | null, command: OrderCommand, catalogu
         : [];
     case 'RecordPaymentDeclined':
       return state.status === 'StockReserved' ? [{ type: 'PaymentFailed', payload: { reason: command.reason } }] : [];
-    case 'RecordStockReleased':
-      return state.status === 'ReleasingStock' ? [{ type: 'StockReleased', payload: { reservationId: command.reservationId } }] : [];
+    case 'RecordStockReleased': {
+      const release: OrderEvent = { type: 'StockReleased', payload: { reservationId: command.reservationId } };
+      if (state.status === 'ReleasingStock') return [release];
+      if (state.status !== 'Expiring' || state.stockReleased) return [];
+      return refundPending(state) ? [release] : [release, orderExpiredEvent];
+    }
+    case 'RecordPaymentTimedOut':
+      return state.status === 'StockReserved' ? [{ type: 'PaymentTimedOut', payload: { deadlineAt: command.deadlineAt } }] : [];
+    case 'RecordPaymentRefunded': {
+      if (!isExpiring(state) || !refundPending(state) || state.latePaymentId !== command.paymentId) return [];
+      const refund: OrderEvent = { type: 'PaymentRefunded', payload: { paymentId: command.paymentId } };
+      return state.status === 'Expiring' && state.stockReleased ? [refund, orderExpiredEvent] : [refund];
+    }
   }
 }
 
@@ -204,6 +261,9 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
         simulate: event.payload.simulate,
         reservationId: null,
         paymentId: null,
+        latePaymentId: null,
+        refunded: false,
+        stockReleased: false,
         version,
       };
     case 'StockReserved':
@@ -220,7 +280,16 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
     case 'PaymentFailed':
       return { ...state!, status: 'ReleasingStock', version };
     case 'StockReleased':
-      return { ...state!, status: 'PaymentFailed', version };
+      // Releasing after a decline ends the order; releasing after a timeout waits for OrderExpired.
+      return { ...state!, status: state!.status === 'ReleasingStock' ? 'PaymentFailed' : state!.status, stockReleased: true, version };
+    case 'PaymentTimedOut':
+      return { ...state!, status: 'Expiring', version };
+    case 'OrderExpired':
+      return { ...state!, status: 'Expired', version };
+    case 'LatePaymentIgnored':
+      return { ...state!, latePaymentId: event.payload.paymentId, version };
+    case 'PaymentRefunded':
+      return { ...state!, refunded: true, version };
   }
 }
 

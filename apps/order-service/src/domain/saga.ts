@@ -1,5 +1,5 @@
 import type { SimulationMode } from '@dop/contracts';
-import { evolve, type OrderEvent, type OrderState } from './order';
+import { evolve, refundPending, type OrderEvent, type OrderState } from './order';
 
 /** Commands the saga sends to other services. */
 export interface ReserveStockCommand {
@@ -19,12 +19,27 @@ export interface ReleaseStockCommand {
   type: 'ReleaseStock';
   reservationId: string;
 }
-export type OrderSagaCommand = ReserveStockCommand | ChargePaymentCommand | CommitStockCommand | ReleaseStockCommand;
+export interface RefundPaymentCommand {
+  type: 'RefundPayment';
+  paymentId: string;
+  amount: number;
+}
+export type OrderSagaCommand =
+  | ReserveStockCommand
+  | ChargePaymentCommand
+  | CommitStockCommand
+  | ReleaseStockCommand
+  | RefundPaymentCommand;
 
 /** The reservation an order holds; every state that acts on it has one. */
 function reservationOf(state: OrderState): string {
   if (!state.reservationId) throw new Error(`Order ${state.orderId} is ${state.status} without a reservation`);
   return state.reservationId;
+}
+
+/** Refund the late payment, if one was recorded and not refunded yet. */
+function refundCommand(state: OrderState): RefundPaymentCommand | null {
+  return refundPending(state) ? { type: 'RefundPayment', paymentId: state.latePaymentId!, amount: state.totalCents } : null;
 }
 
 /** The one Command an order in this state waits on, with its data; null when it waits on nothing. */
@@ -38,6 +53,12 @@ function commandFor(state: OrderState | null): OrderSagaCommand | null {
       return { type: 'CommitStock', reservationId: reservationOf(state) };
     case 'ReleasingStock':
       return { type: 'ReleaseStock', reservationId: reservationOf(state) };
+    case 'Expiring':
+      // Compensations run one at a time: the stock first, then the refund of a late payment.
+      if (!state.stockReleased) return { type: 'ReleaseStock', reservationId: reservationOf(state) };
+      return refundCommand(state);
+    case 'Expired':
+      return refundCommand(state);
     default:
       return null;
   }
@@ -54,11 +75,15 @@ export function outstandingCommand(state: OrderState | null): OrderSagaCommand['
 /**
  * Commands to send after `events` were recorded on top of `before`. Pure.
  * Events mean a reply arrived, so the order moved on: send the command of the state it reached.
- * No events (a duplicate or late reply) means nothing moved and nothing is sent.
+ * No events (a duplicate or late reply) means nothing moved and nothing is sent. Events that leave the
+ * order waiting on the same command (a late payment while the stock is still being released) send nothing
+ * either, so the command already outstanding is not sent twice. This compares command types: a state that
+ * must send the same type again (a second refund, say) has to change what this compares.
  */
 export function nextCommands(before: OrderState | null, events: OrderEvent[]): OrderSagaCommand[] {
   if (events.length === 0) return [];
   const after = events.reduce<OrderState | null>((state, event) => evolve(state, event, state?.orderId ?? ''), before);
   const command = commandFor(after);
-  return command ? [command] : [];
+  if (!command || command.type === commandFor(before)?.type) return [];
+  return [command];
 }

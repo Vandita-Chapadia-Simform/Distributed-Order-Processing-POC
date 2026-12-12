@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { buildApp } from './app';
 import { paymentMigrations } from './migrations';
 import { startPayment } from './payment';
-import { assertFlakyCanSucceed, DEFAULT_FLAKY_FAILURES, mockProvider } from './provider';
+import { assertFlakyCanSucceed, DEFAULT_FLAKY_FAILURES, DEFAULT_TIMEOUT_REPLY_MS, mockProvider } from './provider';
 
 const config = loadConfig(
   z.object({
@@ -16,6 +16,8 @@ const config = loadConfig(
     RETRY_DELAYS_MS: z.string().optional(),
     /** How many delivery attempts of a `flaky` charge fail before it succeeds. */
     FLAKY_FAILURES: z.coerce.number().int().nonnegative().default(DEFAULT_FLAKY_FAILURES),
+    /** How long a `timeout` charge takes to succeed; the order's Payment deadline should be shorter. */
+    TIMEOUT_REPLY_MS: z.coerce.number().int().positive().default(DEFAULT_TIMEOUT_REPLY_MS),
   }),
 );
 
@@ -36,7 +38,7 @@ const payment = await startPayment({
   pool,
   rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
   topology: systemTopology({ retryDelaysMs }),
-  provider: mockProvider({ flakyFailures: config.FLAKY_FAILURES }),
+  provider: mockProvider({ flakyFailures: config.FLAKY_FAILURES, timeoutReplyMs: config.TIMEOUT_REPLY_MS }),
   onError: (err) => console.error('outbox relay error:', err),
   onLost: exitOnLostBroker,
 });

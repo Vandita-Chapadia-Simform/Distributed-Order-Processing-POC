@@ -19,6 +19,8 @@ const paid: OrderCommand = { type: 'RecordPaymentSucceeded', paymentId: PAYMENT,
 const committed: OrderCommand = { type: 'RecordStockCommitted', reservationId: RESERVATION };
 const declined: OrderCommand = { type: 'RecordPaymentDeclined', reason: 'card_declined' };
 const released: OrderCommand = { type: 'RecordStockReleased', reservationId: RESERVATION };
+const timedOut: OrderCommand = { type: 'RecordPaymentTimedOut', deadlineAt: '2026-12-13T10:00:30.000Z' };
+const refunded: OrderCommand = { type: 'RecordPaymentRefunded', paymentId: PAYMENT };
 
 const placed = decide(null, place, seedCatalogue);
 const total = (placed[0] as { payload: { totalCents: number } }).payload.totalCents;
@@ -45,6 +47,8 @@ describe('saga: what is outstanding for an order', () => {
     expect(waiting(reserved, paid, committed)).toBeNull();
     expect(waiting(reserved, declined)).toBe('ReleaseStock');
     expect(waiting(reserved, declined, released)).toBeNull();
+    expect(waiting(reserved, timedOut)).toBe('ReleaseStock');
+    expect(waiting(reserved, timedOut, released)).toBeNull();
     expect(waiting(outOfStock)).toBeNull();
     expect(outstandingCommand(null)).toBeNull();
   });
@@ -104,5 +108,48 @@ describe('saga: next command', () => {
       expect(outstanding === 1).toBe(outstandingCommand(fold(ORDER_ID, history)) !== null);
     }
     expect(outstanding).toBe(0);
+  });
+});
+
+describe('saga: payment deadline and late payment', () => {
+  it('sends ReleaseStock for the reservation when the deadline fires on an order awaiting payment', () => {
+    expect(run(place, reserved, timedOut).sent[2]).toEqual([{ type: 'ReleaseStock', reservationId: RESERVATION }]);
+  });
+
+  it('sends nothing when the deadline fires on an order that already moved on', () => {
+    expect(run(place, reserved, paid, timedOut).sent[3]).toEqual([]);
+    expect(run(place, reserved, declined, timedOut).sent[3]).toEqual([]);
+  });
+
+  it('sends RefundPayment for a late payment on an expired order, which stays expired', () => {
+    const { sent, state } = run(place, reserved, timedOut, released, paid);
+    expect(sent[3]).toEqual([]); // the release ends the order
+    expect(sent[4]).toEqual([{ type: 'RefundPayment', paymentId: PAYMENT, amount: total }]);
+    expect(state).toMatchObject({ status: 'Expired' });
+    expect(outstandingCommand(state)).toBe('RefundPayment');
+  });
+
+  it('sends nothing more once the refund is recorded', () => {
+    const { sent, state } = run(place, reserved, timedOut, released, paid, refunded);
+    expect(sent[5]).toEqual([]);
+    expect(outstandingCommand(state)).toBeNull();
+  });
+
+  it('holds the refund back while the release is outstanding, then sends it, keeping one command at a time', () => {
+    const { sent, state } = run(place, reserved, timedOut, paid, released, refunded);
+    expect(sent.map((s) => s.map((c) => c.type))).toEqual([
+      ['ReserveStock'],
+      ['ChargePayment'],
+      ['ReleaseStock'], // the deadline
+      [], // the late payment: the release is still outstanding
+      ['RefundPayment'], // the release is done, the order is still expiring
+      [], // the refund is done: expired
+    ]);
+    expect(state).toMatchObject({ status: 'Expired' });
+  });
+
+  it('sends nothing for a duplicate late payment, a duplicate refund or a second deadline', () => {
+    const { sent } = run(place, reserved, timedOut, released, paid, paid, refunded, refunded, timedOut);
+    expect(sent.slice(5).every((s) => s.length === 0)).toBe(true);
   });
 });

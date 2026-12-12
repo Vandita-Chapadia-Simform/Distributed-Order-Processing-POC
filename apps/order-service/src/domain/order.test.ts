@@ -181,3 +181,82 @@ describe('Order aggregate: payment failure and compensation', () => {
     expect(decide(fold(ORDER_ID, historyAfter(...commands)), command, seedCatalogue)).toEqual([]);
   });
 });
+
+const DEADLINE = '2026-12-13T10:00:30.000Z';
+const timedOut: OrderCommand = { type: 'RecordPaymentTimedOut', deadlineAt: DEADLINE };
+const refunded: OrderCommand = { type: 'RecordPaymentRefunded', paymentId: PAYMENT };
+const stateAfter = (...commands: OrderCommand[]) => fold(ORDER_ID, historyAfter(...commands));
+
+describe('Order aggregate: payment deadline and expiry', () => {
+  it('records PaymentTimedOut when the deadline fires on an order awaiting payment, and starts expiring', () => {
+    expect(decide(stateAfter(reserved), timedOut, seedCatalogue)).toEqual([{ type: 'PaymentTimedOut', payload: { deadlineAt: DEADLINE } }]);
+    expect(stateAfter(reserved, timedOut)).toMatchObject({ status: 'Expiring', version: 3 });
+  });
+
+  it.each([
+    ['before the stock is reserved', []],
+    ['after the payment succeeded', [reserved, paid]],
+    ['after the order was confirmed', [reserved, paid, committed]],
+    ['after the payment was declined', [reserved, declined]],
+    ['when the order already timed out', [reserved, timedOut]],
+  ] as const)('does nothing when the deadline fires %s', (_name, commands) => {
+    expect(decide(stateAfter(...commands), timedOut, seedCatalogue)).toEqual([]);
+  });
+
+  it('ends Expired, recording the release and the expiry, once the stock is released', () => {
+    const events = decide(stateAfter(reserved, timedOut), released, seedCatalogue);
+    expect(events).toEqual([
+      { type: 'StockReleased', payload: { reservationId: RESERVATION } },
+      { type: 'OrderExpired', payload: { reason: 'payment_timeout' } },
+    ]);
+    expect(stateAfter(reserved, timedOut, released)).toMatchObject({ status: 'Expired', version: 5 });
+  });
+});
+
+describe('Order aggregate: late payment', () => {
+  it('records LatePaymentIgnored and keeps the state when the payment succeeds after the order expired', () => {
+    const state = stateAfter(reserved, timedOut, released);
+    expect(decide(state, paid, seedCatalogue)).toEqual([{ type: 'LatePaymentIgnored', payload: { paymentId: PAYMENT } }]);
+    expect(stateAfter(reserved, timedOut, released, paid)).toMatchObject({ status: 'Expired', latePaymentId: PAYMENT, version: 6 });
+  });
+
+  it('records PaymentRefunded without changing the state of an expired order', () => {
+    const state = stateAfter(reserved, timedOut, released, paid);
+    expect(decide(state, refunded, seedCatalogue)).toEqual([{ type: 'PaymentRefunded', payload: { paymentId: PAYMENT } }]);
+    expect(stateAfter(reserved, timedOut, released, paid, refunded)).toMatchObject({ status: 'Expired', refunded: true, version: 7 });
+  });
+
+  it('keeps an expiring order open until the refund is also done, then expires it', () => {
+    // the late payment arrives while the stock is still being released
+    const late = stateAfter(reserved, timedOut, paid);
+    expect(late).toMatchObject({ status: 'Expiring', latePaymentId: PAYMENT, stockReleased: false });
+
+    const released_ = decide(late, released, seedCatalogue);
+    expect(released_).toEqual([{ type: 'StockReleased', payload: { reservationId: RESERVATION } }]); // not Expired yet
+    const waitingForRefund = stateAfter(reserved, timedOut, paid, released);
+    expect(waitingForRefund).toMatchObject({ status: 'Expiring', stockReleased: true });
+
+    expect(decide(waitingForRefund, refunded, seedCatalogue)).toEqual([
+      { type: 'PaymentRefunded', payload: { paymentId: PAYMENT } },
+      { type: 'OrderExpired', payload: { reason: 'payment_timeout' } },
+    ]);
+    expect(stateAfter(reserved, timedOut, paid, released, refunded)).toMatchObject({ status: 'Expired', refunded: true });
+  });
+
+  it('records PaymentRefunded but keeps expiring while the stock is still being released', () => {
+    expect(decide(stateAfter(reserved, timedOut, paid), refunded, seedCatalogue)).toEqual([
+      { type: 'PaymentRefunded', payload: { paymentId: PAYMENT } },
+    ]);
+  });
+
+  it.each([
+    ['a second late success', [reserved, timedOut, released, paid], paid],
+    ['a refund nobody asked for', [reserved, timedOut, released], refunded],
+    ['a second refund reply', [reserved, timedOut, released, paid, refunded], refunded],
+    ['a payment decline after expiry', [reserved, timedOut, released], declined],
+    ['a refund for a confirmed order', [reserved, paid, committed], refunded],
+    ['a late success on a rejected order, which never expired', [outOfStock], paid],
+  ] as const)('records nothing for %s', (_name, commands, command) => {
+    expect(decide(stateAfter(...(commands as readonly OrderCommand[])), command, seedCatalogue)).toEqual([]);
+  });
+});

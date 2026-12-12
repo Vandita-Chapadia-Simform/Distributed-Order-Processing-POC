@@ -56,6 +56,23 @@ if [ -n "$declined" ] && wait_status "$declined" PaymentFailed; then echo "PASS 
 cmd "$QUERY_URL" GET "/orders/$declined/timeline" --name "timeline records the decline reason and the release" --status 200 \
   --jq '([.entries[].type] | index("PaymentFailed") < index("StockReleased")) and .entries[2].payload.reason == "card_declined"'
 
+# Payment deadline: a payment that never answers expires the order and releases its stock.
+hung=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-hang" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"hang"}' | jq -r '.orderId // empty')
+if [ -n "$hung" ] && wait_status "$hung" Expired 240; then echo "PASS  hung payment passed the deadline and the order is Expired"; else echo "FAIL  hung order $hung never reached Expired"; fail=1; fi
+cmd "$QUERY_URL" GET "/orders/$hung/timeline" --name "timeline shows the timeout, the release and the expiry, and no refund" --status 200 \
+  --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentTimedOut","StockReleased","OrderExpired"]'
+
+# Late payment: the timeout mode succeeds after the deadline, so it is recorded as late and refunded.
+slow=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-timeout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"timeout"}' | jq -r '.orderId // empty')
+if [ -n "$slow" ] && wait_status "$slow" Expired 240; then echo "PASS  slow payment passed the deadline and the order is Expired"; else echo "FAIL  slow order $slow never reached Expired"; fail=1; fi
+for _ in $(seq 1 480); do
+  [ "$(curl -s "$QUERY_URL/orders/$slow/timeline" | jq -r '[.entries[].type] | index("PaymentRefunded") // empty')" != "" ] && break
+  sleep 0.25
+done
+cmd "$QUERY_URL" GET "/orders/$slow/timeline" --name "late payment was recorded and refunded, and the order stayed Expired" --status 200 \
+  --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentTimedOut","StockReleased","OrderExpired","LatePaymentIgnored","PaymentRefunded"]'
+cmd "$QUERY_URL" GET "/orders/$slow" --name "the expired order is still Expired after the refund" --status 200 --jq '.status == "Expired"'
+
 # Out of stock: the zero-stock SKU is rejected.
 soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')
 if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of-stock order is Rejected"; else echo "FAIL  sold-out order $soldout was not Rejected"; fail=1; fi

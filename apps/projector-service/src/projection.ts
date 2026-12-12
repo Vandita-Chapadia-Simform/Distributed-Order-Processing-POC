@@ -37,8 +37,13 @@ export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): 
       return summary && { ...summary, status: 'Confirmed', version: event.version };
     case 'PaymentFailed':
       return summary && { ...summary, status: 'ReleasingStock', version: event.version };
+    // Releasing after a decline ends the order as failed; releasing after a timeout waits for OrderExpired.
     case 'StockReleased':
-      return summary && { ...summary, status: 'PaymentFailed', version: event.version };
+      return summary && { ...summary, status: summary.status === 'ReleasingStock' ? 'PaymentFailed' : summary.status, version: event.version };
+    case 'PaymentTimedOut':
+      return summary && { ...summary, status: 'Expiring', version: event.version };
+    case 'OrderExpired':
+      return summary && { ...summary, status: 'Expired', version: event.version };
     default:
       // Not a fact this read model cares about yet: keep it, but advance the version.
       return summary ? { ...summary, version: event.version } : summary;

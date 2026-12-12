@@ -1,8 +1,10 @@
 import type { Pool } from '@dop/db';
 import { consumeQueue, declareTopology, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
 import { createRelay, type Publisher } from '@dop/outbox';
+import type { Redis } from 'ioredis';
 import type { Catalogue } from './domain/catalogue';
 import { seedCatalogue } from './domain/catalogue';
+import { createDeadlineHandler, createDeadlineQueue, schedulePublisher, startDeadlineWorker } from './deadline';
 import { createReplyHandler } from './replies';
 
 export interface OrderRuntimeOptions {
@@ -11,6 +13,13 @@ export interface OrderRuntimeOptions {
   topology: SystemTopology;
   /** Publishes outbox rows for the `stream` destination (the Redis Stream). */
   streamPublisher: Publisher;
+  /** Redis for the BullMQ deadline queue; it needs `maxRetriesPerRequest: null`. */
+  bullConnection: Redis;
+  bullPrefix?: string;
+  /** How long a payment may take to answer before its order expires. */
+  paymentDeadlineMs?: number;
+  /** First delay between attempts of a failed deadline job; it doubles each time. */
+  deadlineBackoffMs?: number;
   catalogue?: Catalogue;
   relayPollMs?: number;
   onError?: (err: unknown) => void;
@@ -22,12 +31,16 @@ export interface RunningOrderRuntime {
   stop(): Promise<void>;
 }
 
-/** Wire the background side: the outbox relay and the reply consumer. */
+/** Wire the background side: the outbox relay, the reply consumer and the Payment deadline worker. */
 export async function startOrderRuntime({
   pool,
   rabbit,
   topology,
   streamPublisher,
+  bullConnection,
+  bullPrefix,
+  paymentDeadlineMs = 30_000,
+  deadlineBackoffMs,
   catalogue = seedCatalogue,
   relayPollMs = 200,
   onError,
@@ -35,11 +48,17 @@ export async function startOrderRuntime({
 }: OrderRuntimeOptions): Promise<RunningOrderRuntime> {
   await declareTopology(rabbit.channel, topology.spec);
 
+  const deadlineQueue = createDeadlineQueue({ connection: bullConnection, prefix: bullPrefix });
+
   // Exactly one relay per service: a second instance would break per-stream ordering.
   const relay = createRelay({
     pool,
     pollMs: relayPollMs,
-    publishers: { stream: streamPublisher, rabbit: rabbitPublisher(rabbit.channel, topology.exchanges.commands) },
+    publishers: {
+      stream: streamPublisher,
+      rabbit: rabbitPublisher(rabbit.channel, topology.exchanges.commands),
+      schedule: schedulePublisher(deadlineQueue, { delayMs: paymentDeadlineMs, backoffMs: deadlineBackoffMs }),
+    },
     onError,
   });
   relay.start();
@@ -54,10 +73,19 @@ export async function startOrderRuntime({
     handler: handleReply,
   });
 
+  const deadlineWorker = startDeadlineWorker({
+    connection: bullConnection,
+    prefix: bullPrefix,
+    handler: createDeadlineHandler({ pool, catalogue }),
+  });
+  deadlineWorker.on('error', (err) => onError?.(err));
+
   return {
     async stop() {
+      await deadlineWorker.close();
       await consumer.stop();
       await relay.stop();
+      await deadlineQueue.close();
       await rabbit.close();
     },
   };

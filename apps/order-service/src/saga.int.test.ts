@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import {
   messageEnvelopeSchema,
   orderConfirmedEventSchema,
+  orderExpiredEventSchema,
+  paymentDeadlineJobId,
+  paymentTimedOutEventSchema,
+  latePaymentIgnoredEventSchema,
   orderRejectedEventSchema,
   paymentRoutingKeys,
   paymentFailedEventSchema,
@@ -24,7 +28,10 @@ import {
 } from '@dop/messaging';
 import { publishEvent } from '@dop/streams';
 import { createTestDb, createTestRedis, testPrefix, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
+import { Redis } from 'ioredis';
+import type { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDeadlineHandler, createDeadlineQueue } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
 import { readStream } from './eventstore';
 import { orderMigrations } from './migrations';
@@ -35,6 +42,11 @@ let db: TestDb;
 let rd: TestRedis;
 let rabbit: Rabbit;
 let runtime: RunningOrderRuntime;
+let bullConnection: Redis;
+let deadlineQueue: Queue;
+const bullPrefix = `bull.${randomUUID().slice(0, 8)}`;
+/** Far longer than any test, so a deadline only fires when a test fires it by hand. */
+const PAYMENT_DEADLINE_MS = 3_600_000;
 const topo = systemTopology({ prefix: testPrefix(), retryDelaysMs: [30, 60, 90] });
 const placeOrder = () => createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue });
 
@@ -52,16 +64,24 @@ beforeAll(async () => {
       { noAck: true },
     );
   }
+  bullConnection = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
+  deadlineQueue = createDeadlineQueue({ connection: bullConnection, prefix: bullPrefix });
   runtime = await startOrderRuntime({
     pool: db.pool,
     rabbit: await connectRabbit(testUrls.rabbit),
     topology: topo,
     streamPublisher: async (row) => void (await publishEvent(rd.redis, rd.stream, row.message as Parameters<typeof publishEvent>[2])),
+    bullConnection,
+    bullPrefix,
+    paymentDeadlineMs: PAYMENT_DEADLINE_MS,
     relayPollMs: 20,
   });
 });
 afterAll(async () => {
   await runtime.stop();
+  await deadlineQueue.obliterate({ force: true });
+  await deadlineQueue.close();
+  bullConnection.disconnect();
   await deleteTopology(rabbit.channel, topo.spec);
   await rabbit.close();
   await rd.drop();
@@ -115,6 +135,7 @@ const replyKeys: Record<string, string> = {
   StockReleased: routingKeys.stockReleased,
   PaymentSucceeded: paymentRoutingKeys.paymentSucceeded,
   PaymentDeclined: paymentRoutingKeys.paymentDeclined,
+  PaymentRefunded: paymentRoutingKeys.paymentRefunded,
 };
 const sendReply = (m: MessageEnvelope) => publishMessage(rabbit.channel, topo.exchanges.replies, replyKeys[m.type]!, m);
 
@@ -133,6 +154,13 @@ const released = (orderId: string, messageId?: string) =>
 const committed = (orderId: string, messageId?: string) =>
   reply('StockCommitted', orderId, { reservationId: RESERVATION }, 'inventory-service', messageId);
 
+const refunded = (orderId: string, messageId?: string) =>
+  reply('PaymentRefunded', orderId, { paymentId: PAYMENT }, 'payment-service', messageId);
+
+const DEADLINE_AT = '2026-12-13T10:00:30.000Z';
+/** What the deadline worker does when the deadline job of an order fires. */
+const fireDeadline = (orderId: string) =>
+  createDeadlineHandler({ pool: db.pool, catalogue: seedCatalogue })({ orderId }, { deadlineAt: DEADLINE_AT, jobId: paymentDeadlineJobId(orderId) });
 const history = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
 const reaches = (orderId: string, type: string) => waitFor(async () => (await history(orderId)).includes(type));
 
@@ -357,6 +385,208 @@ describe('stock released reply', () => {
     await reaches(orderId, 'StockReleased');
     await settled();
     expect((await history(orderId)).filter((t) => t === 'StockReleased')).toHaveLength(1);
+  });
+});
+
+describe('sending the charge schedules the Payment deadline', () => {
+  it('writes a schedule row after the charge, and the relay adds one delayed job under the order\'s deadline job id', async () => {
+    const orderId = await orderAt('reserved');
+    const rows = (await db.pool.query("SELECT destination, routing_key FROM outbox WHERE message->>'orderId' = $1 ORDER BY id", [orderId])).rows;
+    expect(rows.map((r) => `${r.destination}:${r.routing_key}`)).toEqual([
+      'rabbit:inventory.reserve',
+      'rabbit:payment.charge',
+      'schedule:payment-deadline',
+    ]);
+
+    const job = await waitFor(async () => deadlineQueue.getJob(paymentDeadlineJobId(orderId)));
+    expect(job.data).toEqual({ orderId });
+    expect(job.opts).toMatchObject({ delay: PAYMENT_DEADLINE_MS, attempts: 3, backoff: { type: 'exponential' } });
+  });
+
+  it('keeps one job per order when the schedule row is published again', async () => {
+    const orderId = await orderAt('reserved');
+    await waitFor(async () => deadlineQueue.getJob(paymentDeadlineJobId(orderId)));
+    await db.pool.query(
+      "INSERT INTO outbox (destination, routing_key, message) VALUES ('schedule', 'payment-deadline', $1)",
+      [JSON.stringify({ orderId })],
+    );
+    await settled();
+    const jobs = (await deadlineQueue.getJobs(['delayed'])).filter((j) => j.data.orderId === orderId);
+    expect(jobs).toHaveLength(1);
+  });
+
+  it('schedules no deadline before the charge is sent', async () => {
+    const orderId = await place();
+    await settled();
+    expect(await deadlineQueue.getJob(paymentDeadlineJobId(orderId))).toBeUndefined();
+  });
+});
+
+describe('payment deadline fires', () => {
+  it('records PaymentTimedOut and releases the reservation when the order is still awaiting payment', async () => {
+    const orderId = await orderAt('reserved');
+    await fireDeadline(orderId);
+    const [, , release] = (await commandsFor(orderId, 3)) as [unknown, unknown, MessageEnvelope & { key: string }];
+
+    const events = await readStream(db.pool, orderId);
+    const timedOut = paymentTimedOutEventSchema.parse(events[2]);
+    expect(timedOut).toMatchObject({
+      version: 3,
+      causationId: paymentDeadlineJobId(orderId),
+      actor: { kind: 'system', id: 'payment-deadline' },
+      payload: { deadlineAt: DEADLINE_AT },
+    });
+    expect(release).toMatchObject({
+      type: 'ReleaseStock',
+      key: routingKeys.releaseStock,
+      causationId: paymentDeadlineJobId(orderId),
+      payload: { reservationId: RESERVATION },
+    });
+  });
+
+  it('ends Expired once the stock is released, recording the release and the expiry', async () => {
+    const orderId = await orderAt('reserved');
+    await fireDeadline(orderId);
+    await commandsFor(orderId, 3);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderExpired');
+    await settled();
+
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => [e.version, e.type])).toEqual([
+      [1, 'OrderPlaced'],
+      [2, 'StockReserved'],
+      [3, 'PaymentTimedOut'],
+      [4, 'StockReleased'],
+      [5, 'OrderExpired'],
+    ]);
+    expect(orderExpiredEventSchema.parse(events[4]).payload).toEqual({ reason: 'payment_timeout' });
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+  });
+
+  it('does nothing for an order that already moved on, however often it fires', async () => {
+    const confirmed = await orderAt('confirmed');
+    const paidOrder = await orderAt('paid');
+    const declinedOrder = await orderAt('reserved');
+    await sendReply(declined(declinedOrder));
+    await reaches(declinedOrder, 'PaymentFailed');
+    const before = await Promise.all([confirmed, paidOrder, declinedOrder].map(history));
+
+    for (const id of [confirmed, paidOrder, declinedOrder]) {
+      await fireDeadline(id);
+      await fireDeadline(id);
+    }
+    await settled();
+    expect(await Promise.all([confirmed, paidOrder, declinedOrder].map(history))).toEqual(before);
+    expect(typesSent(confirmed)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock']);
+    expect(typesSent(paidOrder)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock']);
+    expect(typesSent(declinedOrder)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+  });
+
+  it('releases once when it fires twice, and does nothing for an order it does not know', async () => {
+    const orderId = await orderAt('reserved');
+    await fireDeadline(orderId);
+    await fireDeadline(orderId);
+    await settled();
+    expect((await history(orderId)).filter((t) => t === 'PaymentTimedOut')).toHaveLength(1);
+    expect(typesSent(orderId).filter((t) => t === 'ReleaseStock')).toHaveLength(1);
+    await expect(fireDeadline(randomUUID())).resolves.toBeUndefined();
+  });
+});
+
+describe('late payment', () => {
+  async function expiredOrder() {
+    const orderId = await orderAt('reserved');
+    await fireDeadline(orderId);
+    await commandsFor(orderId, 3);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderExpired');
+    return orderId;
+  }
+
+  it('records LatePaymentIgnored and sends a refund, without changing the state of the expired order', async () => {
+    const orderId = await expiredOrder();
+    const r = paid(orderId, 4_999);
+    await sendReply(r);
+    await reaches(orderId, 'LatePaymentIgnored');
+    const [, , , refund] = await commandsFor(orderId, 4);
+
+    const events = await readStream(db.pool, orderId);
+    expect(latePaymentIgnoredEventSchema.parse(events[5])).toMatchObject({ causationId: r.messageId, payload: { paymentId: PAYMENT } });
+    expect(events.map((e) => e.type)).not.toContain('PaymentSucceeded');
+    const total = 2 * seedCatalogue['SKU-WIDGET']! + seedCatalogue['SKU-GADGET']!;
+    expect(refund).toMatchObject({
+      type: 'RefundPayment',
+      key: paymentRoutingKeys.refundPayment,
+      causationId: r.messageId,
+      payload: { paymentId: PAYMENT, amount: total },
+    });
+  });
+
+  it('records PaymentRefunded on the refund reply, still without changing the state, and sends nothing more', async () => {
+    const orderId = await expiredOrder();
+    await sendReply(paid(orderId));
+    await reaches(orderId, 'LatePaymentIgnored');
+    await sendReply(refunded(orderId));
+    await reaches(orderId, 'PaymentRefunded');
+    await settled();
+    expect(await history(orderId)).toEqual([
+      'OrderPlaced', 'StockReserved', 'PaymentTimedOut', 'StockReleased', 'OrderExpired', 'LatePaymentIgnored', 'PaymentRefunded',
+    ]);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock', 'RefundPayment']);
+  });
+
+  it('refunds once however often the late payment or the refund reply is delivered', async () => {
+    const orderId = await expiredOrder();
+    const late = paid(orderId);
+    await sendReply(late);
+    await sendReply(late);
+    await sendReply(paid(orderId));
+    await reaches(orderId, 'LatePaymentIgnored');
+    const done = refunded(orderId);
+    await sendReply(done);
+    await sendReply(done);
+    await sendReply(refunded(orderId));
+    await reaches(orderId, 'PaymentRefunded');
+    await settled();
+    const types = await history(orderId);
+    expect(types.filter((t) => t === 'LatePaymentIgnored')).toHaveLength(1);
+    expect(types.filter((t) => t === 'PaymentRefunded')).toHaveLength(1);
+    expect(typesSent(orderId).filter((t) => t === 'RefundPayment')).toHaveLength(1);
+  });
+
+  it('holds the refund back until the release is done, and stays Expiring while the refund is outstanding', async () => {
+    const orderId = await orderAt('reserved');
+    await fireDeadline(orderId);
+    await commandsFor(orderId, 3);
+    await sendReply(paid(orderId)); // the late payment arrives while the release is outstanding
+    await reaches(orderId, 'LatePaymentIgnored');
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']); // no refund yet
+
+    await sendReply(released(orderId));
+    await reaches(orderId, 'StockReleased');
+    await commandsFor(orderId, 4);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock', 'RefundPayment']);
+
+    // No refund reply arrives, as when the refund command is dead-lettered: the order does not end.
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentTimedOut', 'LatePaymentIgnored', 'StockReleased']);
+
+    await sendReply(refunded(orderId)); // an operator replayed it
+    await reaches(orderId, 'OrderExpired');
+    expect(await history(orderId)).toEqual([
+      'OrderPlaced', 'StockReserved', 'PaymentTimedOut', 'LatePaymentIgnored', 'StockReleased', 'PaymentRefunded', 'OrderExpired',
+    ]);
+  });
+
+  it('ignores a payment success for a declined order, which is not an expiry', async () => {
+    const orderId = await orderAt('reserved');
+    await sendReply(declined(orderId));
+    await reaches(orderId, 'PaymentFailed');
+    await sendReply(paid(orderId));
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']);
   });
 });
 

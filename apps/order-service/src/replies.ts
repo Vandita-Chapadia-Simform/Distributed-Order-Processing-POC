@@ -1,6 +1,7 @@
 import {
   outOfStockReplySchema,
   paymentDeclinedReplySchema,
+  paymentRefundedReplySchema,
   paymentSucceededReplySchema,
   stockCommittedReplySchema,
   stockReleasedReplySchema,
@@ -22,6 +23,7 @@ const replySchema = z.discriminatedUnion('type', [
   paymentDeclinedReplySchema,
   stockCommittedReplySchema,
   stockReleasedReplySchema,
+  paymentRefundedReplySchema,
 ]);
 type Reply = z.infer<typeof replySchema>;
 
@@ -40,6 +42,8 @@ function toCommand(reply: Reply): OrderCommand {
       return { type: 'RecordPaymentDeclined', reason: reply.payload.reason };
     case 'StockReleased':
       return { type: 'RecordStockReleased', reservationId: reply.payload.reservationId };
+    case 'PaymentRefunded':
+      return { type: 'RecordPaymentRefunded', paymentId: reply.payload.paymentId };
     default: {
       const unhandled: never = reply;
       throw new Error(`Unhandled reply: ${JSON.stringify(unhandled)}`);

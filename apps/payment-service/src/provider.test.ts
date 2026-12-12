@@ -31,8 +31,17 @@ describe('mock payment provider', () => {
     expect(await mockProvider({ flakyFailures: 0 }).charge(charge('flaky', 0))).toEqual({ status: 'succeeded' });
   });
 
-  it.each(['timeout', 'hang'] as const)('does not support the %s mode yet', async (mode) => {
-    await expect(mockProvider().charge(charge(mode))).rejects.toThrow(/not supported/);
+  it('answers a timeout charge later: pending, with the default delay of 45 seconds, or the configured one', async () => {
+    expect(await mockProvider().charge(charge('timeout'))).toEqual({ status: 'pending', replyAfterMs: 45_000 });
+    expect(await mockProvider({ timeoutReplyMs: 1_500 }).charge(charge('timeout'))).toEqual({ status: 'pending', replyAfterMs: 1_500 });
+  });
+
+  it('never answers a hang charge: pending with no reply time', async () => {
+    expect(await mockProvider().charge(charge('hang'))).toEqual({ status: 'pending', replyAfterMs: null });
+  });
+
+  it('refunds', async () => {
+    await expect(mockProvider().refund({ orderId: 'o1', paymentId: 'p1', amount: 1000 })).resolves.toBeUndefined();
   });
 });
 

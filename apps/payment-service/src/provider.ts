@@ -1,6 +1,20 @@
 import type { SimulationMode } from '@dop/contracts';
 
-export type ChargeOutcome = { status: 'succeeded' } | { status: 'declined'; reason: string };
+/**
+ * What the provider made of a charge. `pending` means it has not answered: it will succeed after
+ * `replyAfterMs`, or never when that is null.
+ */
+export type ChargeOutcome =
+  | { status: 'succeeded' }
+  | { status: 'declined'; reason: string }
+  | { status: 'pending'; replyAfterMs: number | null };
+
+export interface RefundRequest {
+  orderId: string;
+  /** The charge being given back. */
+  paymentId: string;
+  amount: number;
+}
 
 export interface ChargeRequest {
   orderId: string;
@@ -17,9 +31,13 @@ export interface ChargeRequest {
  */
 export interface PaymentProvider {
   charge(request: ChargeRequest): Promise<ChargeOutcome>;
+  /** Resolving means the money was given back; rejecting means try again later. */
+  refund(request: RefundRequest): Promise<void>;
 }
 
 export const DEFAULT_FLAKY_FAILURES = 2;
+/** A `timeout` charge succeeds this long after it is sent, which is after the 30 second Payment deadline. */
+export const DEFAULT_TIMEOUT_REPLY_MS = 45_000;
 
 /**
  * A charge is delivered once plus once per retry tier. Failing on more deliveries than there are
@@ -37,7 +55,10 @@ export function assertFlakyCanSucceed(flakyFailures: number, retryTiers: number)
  * The count follows the command's delivery attempt, not stored per-order state: once a charge has
  * succeeded it is answered from the recorded payment and the provider is never asked again.
  */
-export function mockProvider({ flakyFailures = DEFAULT_FLAKY_FAILURES }: { flakyFailures?: number } = {}): PaymentProvider {
+export function mockProvider({
+  flakyFailures = DEFAULT_FLAKY_FAILURES,
+  timeoutReplyMs = DEFAULT_TIMEOUT_REPLY_MS,
+}: { flakyFailures?: number; timeoutReplyMs?: number } = {}): PaymentProvider {
   return {
     async charge({ simulate, attempt }) {
       switch (simulate) {
@@ -49,9 +70,13 @@ export function mockProvider({ flakyFailures = DEFAULT_FLAKY_FAILURES }: { flaky
           if (attempt < flakyFailures) throw new Error('payment provider unavailable');
           return { status: 'succeeded' };
         case 'timeout':
+          return { status: 'pending', replyAfterMs: timeoutReplyMs };
         case 'hang':
-          throw new Error(`simulation mode "${simulate}" is not supported yet`);
+          return { status: 'pending', replyAfterMs: null };
       }
+    },
+    async refund() {
+      // The mock always gives the money back.
     },
   };
 }

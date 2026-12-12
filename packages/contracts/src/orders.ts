@@ -70,9 +70,29 @@ export type PaymentFailedEvent = z.infer<typeof paymentFailedEventSchema>;
 export const stockReleasedEventSchema = eventSchema('StockReleased', z.object({ reservationId: z.uuid() }));
 export type StockReleasedEvent = z.infer<typeof stockReleasedEventSchema>;
 
+export const paymentTimedOutEventSchema = eventSchema('PaymentTimedOut', z.object({ deadlineAt: z.iso.datetime() }));
+export type PaymentTimedOutEvent = z.infer<typeof paymentTimedOutEventSchema>;
+
+export const orderExpiredEventSchema = eventSchema('OrderExpired', z.object({ reason: z.string().min(1) }));
+export type OrderExpiredEvent = z.infer<typeof orderExpiredEventSchema>;
+
+export const latePaymentIgnoredEventSchema = eventSchema('LatePaymentIgnored', z.object({ paymentId: z.uuid() }));
+export type LatePaymentIgnoredEvent = z.infer<typeof latePaymentIgnoredEventSchema>;
+
+export const paymentRefundedEventSchema = eventSchema('PaymentRefunded', z.object({ paymentId: z.uuid() }));
+export type PaymentRefundedEvent = z.infer<typeof paymentRefundedEventSchema>;
+
+// ---- background jobs ----
+
+/** The BullMQ queue of Payment deadline jobs, and the job each Order gets once its charge is sent. */
+export const PAYMENT_DEADLINE_QUEUE = 'payment-deadline';
+export const paymentDeadlineJobId = (orderId: string) => `deadline-${orderId}`;
+export const paymentDeadlineJobSchema = z.object({ orderId: z.uuid() });
+export type PaymentDeadlineJob = z.infer<typeof paymentDeadlineJobSchema>;
+
 // ---- query side: read model ----
 
-export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'ReleasingStock', 'PaymentFailed', 'Rejected']);
+export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'ReleasingStock', 'PaymentFailed', 'Expiring', 'Expired', 'Rejected']);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
 
 export const orderSummarySchema = z.object({
