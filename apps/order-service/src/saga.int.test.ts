@@ -31,6 +31,7 @@ import { createTestDb, createTestRedis, testPrefix, testUrls, waitFor, type Test
 import { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createCancelOrder } from './cancel-order';
 import { createDeadlineHandler, createDeadlineQueue } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
 import { readStream } from './eventstore';
@@ -156,6 +157,9 @@ const committed = (orderId: string, messageId?: string) =>
 
 const refunded = (orderId: string, messageId?: string) =>
   reply('PaymentRefunded', orderId, { paymentId: PAYMENT }, 'payment-service', messageId);
+
+const cancelOrder = (orderId: string, reason = 'customer_request') =>
+  createCancelOrder({ pool: db.pool, catalogue: seedCatalogue })({ orderId, reason });
 
 const DEADLINE_AT = '2026-12-13T10:00:30.000Z';
 /** What the deadline worker does when the deadline job of an order fires. */
@@ -587,6 +591,209 @@ describe('late payment', () => {
     await sendReply(paid(orderId));
     await settled();
     expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']);
+  });
+});
+
+describe('cancelling an order', () => {
+  it('from Placed: waits for the reserve reply, then releases the stock without charging, and ends Cancelled', async () => {
+    const orderId = await place();
+    await commandsFor(orderId);
+    await cancelOrder(orderId, 'changed my mind');
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock']); // the cancel sends nothing: the reply is still awaited
+
+    await sendReply(reserved(orderId));
+    await commandsFor(orderId, 2);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ReleaseStock']);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => [e.version, e.type])).toEqual([
+      [1, 'OrderPlaced'],
+      [2, 'CancellationRequested'],
+      [3, 'StockReserved'],
+      [4, 'StockReleased'],
+      [5, 'OrderCancelled'],
+    ]);
+    expect(events[4]).toMatchObject({ payload: { reason: 'changed my mind' } });
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ReleaseStock']);
+  });
+
+  it('from Placed: ends Cancelled when the stock turns out to be out, with nothing to compensate', async () => {
+    const orderId = await place([{ sku: 'SKU-SOLDOUT', qty: 1 }]);
+    await commandsFor(orderId);
+    await cancelOrder(orderId);
+    await sendReply(outOfStock(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'CancellationRequested', 'OrderCancelled']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock']);
+  });
+
+  it('from StockReserved with the payment taken in time: refunds first, then releases, then ends Cancelled', async () => {
+    const orderId = await orderAt('reserved');
+    await cancelOrder(orderId);
+    await sendReply(paid(orderId, 4_999));
+    await commandsFor(orderId, 3);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'RefundPayment']);
+
+    await sendReply(released(orderId)); // the release is not asked for yet, so its reply is not accepted
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'RefundPayment']);
+
+    await sendReply(refunded(orderId));
+    await commandsFor(orderId, 4);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'RefundPayment', 'ReleaseStock']);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    expect(await history(orderId)).toEqual([
+      'OrderPlaced', 'StockReserved', 'CancellationRequested', 'PaymentSucceeded', 'PaymentRefunded', 'StockReleased', 'OrderCancelled',
+    ]);
+  });
+
+  it('from StockReserved with a decline: releases the stock only, and ends Cancelled', async () => {
+    const orderId = await orderAt('reserved');
+    await cancelOrder(orderId);
+    await sendReply(declined(orderId));
+    await commandsFor(orderId, 3);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'CancellationRequested', 'PaymentFailed', 'StockReleased', 'OrderCancelled']);
+  });
+
+  it('from StockReserved when the payment never answers: the deadline ends the wait, a late payment is refunded after the release', async () => {
+    const orderId = await orderAt('reserved', 'timeout');
+    await cancelOrder(orderId);
+    await fireDeadline(orderId);
+    await commandsFor(orderId, 3);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+
+    await sendReply(paid(orderId)); // late: the order stopped waiting
+    await reaches(orderId, 'LatePaymentIgnored');
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']); // the release is still outstanding
+
+    await sendReply(released(orderId));
+    await commandsFor(orderId, 4);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock', 'RefundPayment']);
+    expect(await history(orderId)).not.toContain('OrderCancelled'); // the refund is still due
+    await sendReply(refunded(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    expect(await history(orderId)).toEqual([
+      'OrderPlaced', 'StockReserved', 'CancellationRequested', 'PaymentTimedOut', 'LatePaymentIgnored', 'StockReleased', 'PaymentRefunded', 'OrderCancelled',
+    ]);
+  });
+
+  it('from Paid: waits for the commit reply, then refunds, then releases the committed stock, and never confirms', async () => {
+    const orderId = await orderAt('paid');
+    await cancelOrder(orderId);
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock']);
+
+    await sendReply(committed(orderId));
+    await commandsFor(orderId, 4);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock', 'RefundPayment']);
+    await sendReply(refunded(orderId));
+    await commandsFor(orderId, 5);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock', 'RefundPayment', 'ReleaseStock']);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    expect(await history(orderId)).toEqual([
+      'OrderPlaced', 'StockReserved', 'PaymentSucceeded', 'CancellationRequested', 'StockCommitted', 'PaymentRefunded', 'StockReleased', 'OrderCancelled',
+    ]);
+  });
+
+  it('stays Cancelling for as long as a compensation gets no reply, as when its command is dead-lettered', async () => {
+    const orderId = await orderAt('paid');
+    await cancelOrder(orderId);
+    await sendReply(committed(orderId));
+    await commandsFor(orderId, 4); // the refund is out and gets no reply
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentSucceeded', 'CancellationRequested', 'StockCommitted']);
+    expect(typesSent(orderId).filter((t) => t === 'RefundPayment')).toHaveLength(1); // no automatic second attempt
+
+    await sendReply(refunded(orderId)); // an operator replayed it
+    await commandsFor(orderId, 5);
+    expect(typesSent(orderId).at(-1)).toBe('ReleaseStock');
+  });
+
+  it('refunds a payment that succeeds after the order was cancelled, which stays Cancelled', async () => {
+    const orderId = await orderAt('reserved', 'timeout');
+    await cancelOrder(orderId);
+    await sendReply(declined(orderId)); // the order stops waiting for the payment
+    await commandsFor(orderId, 3);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+
+    await sendReply(paid(orderId));
+    await reaches(orderId, 'LatePaymentIgnored');
+    await commandsFor(orderId, 4);
+    expect(typesSent(orderId).at(-1)).toBe('RefundPayment');
+    await sendReply(refunded(orderId));
+    await reaches(orderId, 'PaymentRefunded');
+    expect((await history(orderId)).filter((t) => t === 'OrderCancelled')).toHaveLength(1);
+    expect((await history(orderId)).at(-1)).toBe('PaymentRefunded');
+  });
+
+  it('compensates once when the cancel or a reply is delivered more than once', async () => {
+    const orderId = await orderAt('paid');
+    await cancelOrder(orderId);
+    await cancelOrder(orderId);
+    const done = committed(orderId);
+    await sendReply(done);
+    await sendReply(done);
+    await sendReply(committed(orderId));
+    await commandsFor(orderId, 4);
+    const refund = refunded(orderId);
+    await sendReply(refund);
+    await sendReply(refund);
+    await commandsFor(orderId, 5);
+    const release = released(orderId);
+    await sendReply(release);
+    await sendReply(release);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    await settled();
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'CommitStock', 'RefundPayment', 'ReleaseStock']);
+    const types = await history(orderId);
+    for (const once of ['CancellationRequested', 'StockCommitted', 'PaymentRefunded', 'StockReleased', 'OrderCancelled']) {
+      expect(types.filter((t) => t === once)).toHaveLength(1);
+    }
+  });
+});
+
+describe('a cancel racing a reply', () => {
+  /** Drive a cancelled order to its end from whatever the saga sent, as the services would. */
+  async function finish(orderId: string) {
+    await waitFor(async () => typesSent(orderId).some((t) => t === 'ChargePayment' || t === 'ReleaseStock'));
+    if (typesSent(orderId).includes('ChargePayment')) await sendReply(declined(orderId));
+    await waitFor(async () => typesSent(orderId).includes('ReleaseStock'));
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+  }
+
+  it('records the cancel and the reply in one order either way, and compensates exactly once', async () => {
+    const orders = await Promise.all(Array.from({ length: 12 }, () => place()));
+    await Promise.all(orders.map((id) => commandsFor(id)));
+
+    // Both arrive together: whichever the version check lets in first, the other re-decides against it.
+    await Promise.all(orders.flatMap((id) => [cancelOrder(id), sendReply(reserved(id))]));
+    for (const id of orders) await finish(id);
+
+    for (const id of orders) {
+      const types = await history(id);
+      expect(types.filter((t) => t === 'CancellationRequested')).toHaveLength(1);
+      expect(types.filter((t) => t === 'StockReserved')).toHaveLength(1);
+      expect(types.filter((t) => t === 'StockReleased')).toHaveLength(1);
+      expect(types.filter((t) => t === 'OrderCancelled')).toHaveLength(1);
+      expect(typesSent(id).filter((t) => t === 'ReleaseStock')).toHaveLength(1);
+      expect(typesSent(id)).not.toContain('RefundPayment');
+      const versions = (await readStream(db.pool, id)).map((e) => e.version);
+      expect(versions).toEqual(versions.map((_, i) => i + 1)); // no gap, no duplicate
+    }
   });
 });
 

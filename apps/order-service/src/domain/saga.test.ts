@@ -21,6 +21,7 @@ const declined: OrderCommand = { type: 'RecordPaymentDeclined', reason: 'card_de
 const released: OrderCommand = { type: 'RecordStockReleased', reservationId: RESERVATION };
 const timedOut: OrderCommand = { type: 'RecordPaymentTimedOut', deadlineAt: '2026-12-13T10:00:30.000Z' };
 const refunded: OrderCommand = { type: 'RecordPaymentRefunded', paymentId: PAYMENT };
+const cancel: OrderCommand = { type: 'RequestCancellation', reason: 'customer_request' };
 
 const placed = decide(null, place, seedCatalogue);
 const total = (placed[0] as { payload: { totalCents: number } }).payload.totalCents;
@@ -49,6 +50,9 @@ describe('saga: what is outstanding for an order', () => {
     expect(waiting(reserved, declined, released)).toBeNull();
     expect(waiting(reserved, timedOut)).toBe('ReleaseStock');
     expect(waiting(reserved, timedOut, released)).toBeNull();
+    expect(waiting(cancel)).toBe('ReserveStock'); // a cancel does not abandon the outstanding command
+    expect(waiting(reserved, cancel)).toBe('ChargePayment');
+    expect(waiting(reserved, paid, cancel)).toBe('CommitStock');
     expect(waiting(outOfStock)).toBeNull();
     expect(outstandingCommand(null)).toBeNull();
   });
@@ -151,5 +155,144 @@ describe('saga: payment deadline and late payment', () => {
   it('sends nothing for a duplicate late payment, a duplicate refund or a second deadline', () => {
     const { sent } = run(place, reserved, timedOut, released, paid, paid, refunded, refunded, timedOut);
     expect(sent.slice(5).every((s) => s.length === 0)).toBe(true);
+  });
+});
+
+const types = (sent: ReturnType<typeof nextCommands>[]) => sent.map((s) => s.map((c) => c.type));
+
+describe('saga: cancelling', () => {
+  it('sends nothing at the cancel itself: the command already outstanding is awaited, not repeated', () => {
+    expect(types(run(place, cancel).sent)).toEqual([['ReserveStock'], []]);
+    expect(types(run(place, reserved, cancel).sent)).toEqual([['ReserveStock'], ['ChargePayment'], []]);
+    expect(types(run(place, reserved, paid, cancel).sent)).toEqual([['ReserveStock'], ['ChargePayment'], ['CommitStock'], []]);
+  });
+
+  it('from Placed: releases the stock once it is reserved, then ends', () => {
+    const { sent, state } = run(place, cancel, reserved, released);
+    expect(types(sent)).toEqual([['ReserveStock'], [], ['ReleaseStock'], []]);
+    expect(sent[2]).toEqual([{ type: 'ReleaseStock', reservationId: RESERVATION }]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+  });
+
+  it('from Placed: sends nothing when the stock turns out to be out, and ends', () => {
+    const { sent, state } = run(place, cancel, outOfStock);
+    expect(types(sent)).toEqual([['ReserveStock'], [], []]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+  });
+
+  it('from StockReserved with a payment in time: refunds, then releases, one at a time, then ends', () => {
+    const { sent, state } = run(place, reserved, cancel, paid, refunded, released);
+    expect(types(sent)).toEqual([['ReserveStock'], ['ChargePayment'], [], ['RefundPayment'], ['ReleaseStock'], []]);
+    expect(sent[3]).toEqual([{ type: 'RefundPayment', paymentId: PAYMENT, amount: total }]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+  });
+
+  it('from StockReserved with a decline: releases only', () => {
+    expect(types(run(place, reserved, cancel, declined, released).sent)).toEqual([['ReserveStock'], ['ChargePayment'], [], ['ReleaseStock'], []]);
+  });
+
+  it('from StockReserved when the payment deadline fires: releases, and refunds a late payment after the release', () => {
+    const { sent, state } = run(place, reserved, cancel, timedOut, paid, released, refunded);
+    expect(types(sent)).toEqual([
+      ['ReserveStock'],
+      ['ChargePayment'],
+      [], // the cancel
+      ['ReleaseStock'], // the deadline ends the wait for the payment
+      [], // the late payment: the release is outstanding
+      ['RefundPayment'],
+      [],
+    ]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+  });
+
+  it('from Paid: waits for the commit, then refunds, then releases the committed stock, then ends', () => {
+    const { sent, state } = run(place, reserved, paid, cancel, committed, refunded, released);
+    expect(types(sent)).toEqual([['ReserveStock'], ['ChargePayment'], ['CommitStock'], [], ['RefundPayment'], ['ReleaseStock'], []]);
+    expect(state).toMatchObject({ status: 'Cancelled', stockCommitted: true });
+  });
+
+  it('refunds a payment that arrives after the order was cancelled, which stays Cancelled', () => {
+    const { sent, state } = run(place, reserved, cancel, declined, released, paid, refunded);
+    expect(types(sent).slice(5)).toEqual([['RefundPayment'], []]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+  });
+
+  it('sends nothing for duplicates: a second cancel, repeated replies', () => {
+    const { sent } = run(place, reserved, paid, cancel, cancel, committed, committed, refunded, refunded, released, released);
+    expect(types(sent)).toEqual([
+      ['ReserveStock'], ['ChargePayment'], ['CommitStock'],
+      [], // cancel
+      [], // second cancel
+      ['RefundPayment'], // committed
+      [], // second committed
+      ['ReleaseStock'], // refunded
+      [], // second refunded
+      [], // released: ends
+      [], // second released
+    ]);
+  });
+});
+
+describe('saga: a cancel racing a reply', () => {
+  /** What was sent for the order, in all, by a sequence. */
+  const all = (...commands: (OrderCommand | PlaceOrder)[]) => run(...commands).sent.flat().map((c) => c.type);
+  const count = (list: string[], type: string) => list.filter((t) => t === type).length;
+
+  it('cancel before or after the reserved reply: the stock is released exactly once either way', () => {
+    // cancel first: the reply arrives in Cancelling; reply first: the order is StockReserved, so a charge goes out
+    const cancelFirst = all(place, cancel, reserved, released);
+    const replyFirst = all(place, reserved, cancel, declined, released);
+    for (const sent of [cancelFirst, replyFirst]) {
+      expect(count(sent, 'ReleaseStock')).toBe(1);
+      expect(count(sent, 'RefundPayment')).toBe(0);
+    }
+    expect(count(cancelFirst, 'ChargePayment')).toBe(0); // a cancelling order is not charged
+    expect(run(place, cancel, reserved, released).state?.status).toBe('Cancelled');
+    expect(run(place, reserved, cancel, declined, released).state?.status).toBe('Cancelled');
+  });
+
+  it('cancel before or after the payment reply: the payment is refunded exactly once when it was taken', () => {
+    const cancelFirst = run(place, reserved, cancel, paid, refunded, released);
+    const replyFirst = run(place, reserved, paid, cancel, committed, refunded, released);
+    for (const { sent, state } of [cancelFirst, replyFirst]) {
+      const list = sent.flat().map((c) => c.type);
+      expect(count(list, 'RefundPayment')).toBe(1);
+      expect(count(list, 'ReleaseStock')).toBe(1);
+      expect(state?.status).toBe('Cancelled');
+    }
+  });
+
+  it('a cancel that arrives with the commit outstanding never confirms the order, and releases the committed stock once', () => {
+    const { sent, history, state } = run(place, reserved, paid, cancel, committed, refunded, released);
+    expect(history.map((e) => e.type)).not.toContain('OrderConfirmed');
+    expect(count(sent.flat().map((c) => c.type), 'ReleaseStock')).toBe(1);
+    expect(state?.status).toBe('Cancelled');
+  });
+
+  it('a cancel that arrives after the order was confirmed is refused', () => {
+    expect(() => run(place, reserved, paid, committed, cancel)).toThrowError(expect.objectContaining({ code: 'order_not_cancellable' }));
+  });
+
+  it('keeps one command outstanding at every step of every cancel path', () => {
+    const paths: (OrderCommand | PlaceOrder)[][] = [
+      [place, cancel, reserved, released],
+      [place, cancel, outOfStock],
+      [place, reserved, cancel, paid, refunded, released],
+      [place, reserved, cancel, declined, released],
+      [place, reserved, cancel, timedOut, paid, released, refunded],
+      [place, reserved, paid, cancel, committed, refunded, released],
+    ];
+    for (const path of paths) {
+      const history: OrderEvent[] = [];
+      for (const command of path) {
+        const before = fold(ORDER_ID, history);
+        const events = decide(before, command, seedCatalogue);
+        history.push(...events);
+        const sent = nextCommands(before, events);
+        expect(sent.length).toBeLessThanOrEqual(1);
+      }
+      const final = fold(ORDER_ID, history);
+      expect(outstandingCommand(final)).toBeNull(); // every path ends with nothing outstanding
+    }
   });
 });

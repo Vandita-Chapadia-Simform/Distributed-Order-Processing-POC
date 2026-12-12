@@ -136,3 +136,17 @@ export function paymentRefunded(orderId: string, version = 7): EventEnvelope {
     orderId,
   );
 }
+
+export function cancellationRequested(orderId: string, fromState: 'Placed' | 'StockReserved' | 'Paid', version: number): EventEnvelope {
+  return orderPlaced(
+    { type: 'CancellationRequested', version, occurredAt: '2026-12-13T10:00:10.000Z', payload: { reason: 'customer_request', fromState }, actor: { kind: 'customer', id: 'cust-1' } },
+    orderId,
+  );
+}
+
+export function orderCancelled(orderId: string, version: number): EventEnvelope {
+  return orderPlaced(
+    { type: 'OrderCancelled', version, occurredAt: '2026-12-13T10:00:12.000Z', payload: { reason: 'customer_request' }, actor: system('inventory-service') },
+    orderId,
+  );
+}

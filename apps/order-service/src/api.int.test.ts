@@ -1,4 +1,11 @@
-import { ORDER_EVENTS_STREAM, orderEventsResponseSchema, orderPlacedEventSchema, placeOrderResponseSchema } from '@dop/contracts';
+import {
+  cancellationRequestedEventSchema,
+  cancelOrderResponseSchema,
+  ORDER_EVENTS_STREAM,
+  orderEventsResponseSchema,
+  orderPlacedEventSchema,
+  placeOrderResponseSchema,
+} from '@dop/contracts';
 import { withTransaction } from '@dop/db';
 import { createRelay } from '@dop/outbox';
 import { publishEvent } from '@dop/streams';
@@ -8,6 +15,7 @@ import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
 import { appendEvents, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
+import { createCancelOrder } from './cancel-order';
 import { createPlaceOrder } from './place-order';
 
 let db: TestDb;
@@ -20,6 +28,7 @@ beforeAll(async () => {
   app = buildApp({
     serviceName: 'order-service',
     placeOrder: createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue }),
+    cancelOrder: createCancelOrder({ pool: db.pool, catalogue: seedCatalogue }),
     readEvents: (orderId) => readStream(db.pool, orderId),
   });
 });
@@ -125,6 +134,121 @@ describe('POST /orders', () => {
   });
 });
 
+const RESERVATION = '22222222-2222-4222-8222-222222222222';
+/** Put events on an order's stream, as the saga would have after replies. */
+async function record(orderId: string, ...events: { type: string; payload: unknown }[]) {
+  const version = (await readStream(db.pool, orderId)).length;
+  await withTransaction(db.pool, (client) =>
+    appendEvents(client, { streamId: orderId, expectedVersion: version, events, actor: { kind: 'system', id: 'test' }, correlationId: orderId, causationId: null }),
+  );
+}
+const cancelPost = (orderId: string, payload?: unknown, headers: Record<string, string> = {}) =>
+  app.inject({
+    method: 'POST',
+    url: `/orders/${orderId}/cancel`,
+    ...(payload === undefined ? {} : { payload: JSON.stringify(payload) }),
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+const types = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
+
+describe('POST /orders/:id/cancel', () => {
+  it('accepts a cancel for a Placed order with 202, recording who asked, why and where it was', async () => {
+    const { orderId } = (await post(body, { 'x-customer-id': 'cust-1' })).json();
+    const res = await cancelPost(orderId, { reason: 'changed my mind' }, { 'x-customer-id': 'cust-1' });
+    expect(res.statusCode).toBe(202);
+    expect(cancelOrderResponseSchema.parse(res.json()).orderId).toBe(orderId);
+    const event = cancellationRequestedEventSchema.parse((await readStream(db.pool, orderId))[1]);
+    expect(event).toMatchObject({
+      version: 2,
+      actor: { kind: 'customer', id: 'cust-1' },
+      payload: { reason: 'changed my mind', fromState: 'Placed' },
+    });
+  });
+
+  it('defaults the reason, and the actor to the order\'s customer, when the body and header are missing', async () => {
+    const { orderId } = (await post(body, { 'x-customer-id': 'cust-7' })).json();
+    expect((await cancelPost(orderId)).statusCode).toBe(202);
+    const event = cancellationRequestedEventSchema.parse((await readStream(db.pool, orderId))[1]);
+    expect(event.actor).toEqual({ kind: 'customer', id: 'cust-7' });
+    expect(event.payload.reason).toBe('customer_request');
+  });
+
+  it('writes no command: the order is still waiting for the reply to its reserve command', async () => {
+    const { orderId } = (await post(body)).json();
+    const before = Number((await db.pool.query("SELECT count(*) FROM outbox WHERE destination = 'rabbit'")).rows[0].count);
+    await cancelPost(orderId);
+    expect(Number((await db.pool.query("SELECT count(*) FROM outbox WHERE destination = 'rabbit'")).rows[0].count)).toBe(before);
+  });
+
+  it.each([
+    ['StockReserved', ['reserved']],
+    ['Paid', ['reserved', 'paid']],
+  ] as const)('is accepted in %s', async (from, steps) => {
+    const { orderId } = (await post(body)).json();
+    await record(orderId, { type: 'StockReserved', payload: { reservationId: RESERVATION } });
+    if (steps.includes('paid' as never)) {
+      await record(orderId, { type: 'PaymentSucceeded', payload: { paymentId: RESERVATION, amount: 1 } });
+    }
+    expect((await cancelPost(orderId)).statusCode).toBe(202);
+    const event = cancellationRequestedEventSchema.parse((await readStream(db.pool, orderId)).at(-1));
+    expect(event.payload.fromState).toBe(from);
+  });
+
+  it('answers a second cancel with 202 and records one cancellation', async () => {
+    const { orderId } = (await post(body)).json();
+    expect((await cancelPost(orderId)).statusCode).toBe(202);
+    expect((await cancelPost(orderId)).statusCode).toBe(202);
+    expect((await types(orderId)).filter((t) => t === 'CancellationRequested')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a confirmed order', [
+      { type: 'StockReserved', payload: { reservationId: RESERVATION } },
+      { type: 'PaymentSucceeded', payload: { paymentId: RESERVATION, amount: 1 } },
+      { type: 'StockCommitted', payload: { reservationId: RESERVATION } },
+      { type: 'OrderConfirmed', payload: { total: 1 } },
+    ]],
+    ['a rejected order', [{ type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: [] } }]],
+    ['an order whose payment failed', [
+      { type: 'StockReserved', payload: { reservationId: RESERVATION } },
+      { type: 'PaymentFailed', payload: { reason: 'card_declined' } },
+      { type: 'StockReleased', payload: { reservationId: RESERVATION } },
+    ]],
+    ['an expired order', [
+      { type: 'StockReserved', payload: { reservationId: RESERVATION } },
+      { type: 'PaymentTimedOut', payload: { deadlineAt: '2026-12-13T10:00:30.000Z' } },
+      { type: 'StockReleased', payload: { reservationId: RESERVATION } },
+      { type: 'OrderExpired', payload: { reason: 'payment_timeout' } },
+    ]],
+    ['an order whose payment is being released', [
+      { type: 'StockReserved', payload: { reservationId: RESERVATION } },
+      { type: 'PaymentFailed', payload: { reason: 'card_declined' } },
+    ]],
+  ])('refuses %s with 409 and records nothing', async (_name, events) => {
+    const { orderId } = (await post(body)).json();
+    await record(orderId, ...events);
+    const before = await types(orderId);
+    const res = await cancelPost(orderId);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe('order_not_cancellable');
+    expect(await types(orderId)).toEqual(before);
+  });
+
+  it('refuses a cancelled order with 409', async () => {
+    const { orderId } = (await post(body)).json();
+    await record(orderId, { type: 'CancellationRequested', payload: { reason: 'x', fromState: 'Placed' } }, { type: 'OrderCancelled', payload: { reason: 'x' } });
+    expect((await cancelPost(orderId)).statusCode).toBe(409);
+  });
+
+  it('answers 404 for an unknown order, 400 for a bad id or reason', async () => {
+    expect((await cancelPost('11111111-1111-4111-8111-111111111111')).statusCode).toBe(404);
+    expect((await cancelPost('not-a-uuid')).statusCode).toBe(400);
+    const { orderId } = (await post(body)).json();
+    expect((await cancelPost(orderId, { reason: '' })).statusCode).toBe(400);
+    expect(await types(orderId)).toEqual(['OrderPlaced']);
+  });
+});
+
 describe('GET /admin/orders/:id/events', () => {
   it('returns the raw event stream in order, with id, version, time, actor, causation and payload', async () => {
     const { orderId } = (await post(body, { 'x-customer-id': 'cust-9' })).json();
@@ -182,7 +306,7 @@ describe('outbox relay to the Redis Stream', () => {
     expect(await entriesFor()).toHaveLength(0);
     expect(Number((await db.pool.query("SELECT count(*) FROM outbox WHERE published_at IS NULL AND message->>'streamId' = $1", [orderId])).rows[0].count)).toBe(1);
 
-    await relay.drain();
+    while ((await relay.drain()) > 0); // earlier tests left rows behind, and one pass publishes a batch
     expect(await entriesFor()).toHaveLength(1);
     const [, fields] = (await entriesFor())[0]!;
     expect(JSON.parse(fields[fields.indexOf('data') + 1]!)).toMatchObject({ type: 'OrderPlaced', streamId: orderId, version: 1 });

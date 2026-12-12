@@ -1,27 +1,40 @@
 import {
   ANONYMOUS_CUSTOMER_ID,
+  cancelOrderRequestSchema,
   placeOrderRequestSchema,
   type EventEnvelope,
+  type CancelOrderResponse,
   type HealthResponse,
   type OrderEventsResponse,
   type PlaceOrderResponse,
 } from '@dop/contracts';
 import Fastify from 'fastify';
 import { z } from 'zod';
+import type { CancelOrderUseCase } from './cancel-order';
 import { DomainError } from './domain/order';
 import { IdempotencyKeyReusedError, type PlaceOrderUseCase } from './place-order';
 
 export interface AppOptions {
   serviceName: string;
   placeOrder?: PlaceOrderUseCase;
+  cancelOrder?: CancelOrderUseCase;
   /** Reads the raw event stream of an order; enables the admin audit endpoint. */
   readEvents?: (orderId: string) => Promise<EventEnvelope[]>;
 }
 
 const idParam = z.object({ id: z.uuid() });
 
-export function buildApp({ serviceName, placeOrder, readEvents }: AppOptions) {
+export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: AppOptions) {
   const app = Fastify({ logger: false });
+
+  // A JSON request with no body (a cancel needs none) is an empty object, not a parse error.
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    try {
+      done(null, body === '' ? {} : JSON.parse(body as string));
+    } catch (err) {
+      done(Object.assign(err as Error, { statusCode: 400 }), undefined);
+    }
+  });
 
   app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
 
@@ -46,6 +59,28 @@ export function buildApp({ serviceName, placeOrder, readEvents }: AppOptions) {
           return reply.code(422).send({ error: 'idempotency_key_reused', message: err.message });
         }
         if (err instanceof DomainError) return reply.code(422).send({ error: err.code, message: err.message });
+        throw err;
+      }
+    });
+  }
+
+  if (cancelOrder) {
+    app.post('/orders/:id/cancel', async (req, reply): Promise<CancelOrderResponse | void> => {
+      const params = idParam.safeParse(req.params);
+      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
+      const parsed = cancelOrderRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
+      const customer = req.headers['x-customer-id'];
+      const customerId = typeof customer === 'string' && customer.trim() !== '' ? customer.trim() : undefined;
+
+      try {
+        const { orderId } = await cancelOrder({ orderId: params.data.id, reason: parsed.data.reason, ...(customerId ? { customerId } : {}) });
+        return reply.code(202).send({ orderId });
+      } catch (err) {
+        if (err instanceof DomainError) {
+          const status = err.code === 'order_not_found' ? 404 : err.code === 'order_not_cancellable' ? 409 : 422;
+          return reply.code(status).send({ error: err.code, message: err.message });
+        }
         throw err;
       }
     });

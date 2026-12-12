@@ -370,15 +370,34 @@ describe('releasing stock', () => {
     expect(repliesTo(orderId)).toEqual([]);
   });
 
-  it('does not release a committed reservation yet (cancellation does), changing nothing', async () => {
+  it('releases a committed reservation too, returning the stock to on-hand, and replies StockReleased', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    await sendCommit(commitCommand(orderId, reservationId));
+    await replyFor(orderId, 2);
+    expect(await stockOf(widget)).toEqual({ on_hand: 6, reserved: 0 });
+
+    const c = releaseCommand(orderId, reservationId);
+    await sendRelease(c);
+    const reply = await replyFor(orderId, 3);
+    expect(reply.key).toBe(routingKeys.stockReleased);
+    expect(stockReleasedReplySchema.parse(reply.body)).toMatchObject({ causationId: c.messageId, payload: { reservationId } });
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 0 });
+    expect((await db.pool.query('SELECT status FROM reservations WHERE order_id = $1', [orderId])).rows[0].status).toBe('released');
+  });
+
+  it('returns committed stock once under a duplicate or resent release', async () => {
     const widget = await sku(10);
     const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
     await sendCommit(commitCommand(orderId, reservationId));
     await replyFor(orderId, 2);
     const c = releaseCommand(orderId, reservationId);
     await sendRelease(c);
-    await deadLetter(c.messageId);
-    expect(await stockOf(widget)).toEqual({ on_hand: 6, reserved: 0 });
+    await sendRelease(c);
+    await sendRelease(releaseCommand(orderId, reservationId));
+    await replyFor(orderId, 4); // the duplicate is absorbed; the resent command is answered again
+    await settled();
+    expect(await stockOf(widget)).toEqual({ on_hand: 10, reserved: 0 });
   });
 
   it('does not commit a reservation that was released', async () => {

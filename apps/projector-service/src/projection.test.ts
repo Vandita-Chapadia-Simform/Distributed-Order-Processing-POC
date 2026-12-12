@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cancellationRequested,
   latePaymentIgnored,
   orderConfirmed,
+  orderCancelled,
   orderExpired,
   orderPlaced,
   orderRejected,
@@ -49,7 +51,7 @@ describe('order summary projection', () => {
   it('follows the order through Paid and StockCommitted to Confirmed', () => {
     const placed = applyEvent(null, orderPlaced())!;
     const id = placed.orderId;
-    const paid = applyEvent(placed, paymentSucceeded(id))!;
+    const paid = applyEvent(applyEvent(placed, stockReserved(id))!, paymentSucceeded(id))!;
     expect(paid).toMatchObject({ status: 'Paid', version: 3 });
     const committed = applyEvent(paid, stockCommitted(id))!;
     expect(committed).toMatchObject({ status: 'Paid', version: 4 }); // committed, confirmation follows
@@ -81,6 +83,34 @@ describe('order summary projection', () => {
     const late = applyEvent(expired, latePaymentIgnored(id, 6))!;
     expect(late).toMatchObject({ status: 'Expired', version: 6 });
     expect(applyEvent(late, paymentRefunded(id, 7))).toMatchObject({ status: 'Expired', version: 7 });
+  });
+
+  it('shows Cancelling from the cancel until the compensations are done, whatever replies arrive meanwhile', () => {
+    const placed = applyEvent(null, orderPlaced())!;
+    const id = placed.orderId;
+    const cancelling = applyEvent(placed, cancellationRequested(id, 'Placed', 2))!;
+    expect(cancelling).toMatchObject({ status: 'Cancelling', version: 2 });
+    // the reserve reply, then the release, arrive while cancelling: neither moves the status
+    const reserved = applyEvent(cancelling, stockReserved(id, 3))!;
+    expect(reserved).toMatchObject({ status: 'Cancelling', version: 3 });
+    const released = applyEvent(reserved, stockReleased(id, 4))!;
+    expect(released).toMatchObject({ status: 'Cancelling', version: 4 });
+    expect(applyEvent(released, orderCancelled(id, 5))).toMatchObject({ status: 'Cancelled', version: 5 });
+  });
+
+  it('keeps Cancelling when the payment that was awaited succeeds, fails, or times out', () => {
+    const reserved = applyEvent(applyEvent(null, orderPlaced()), stockReserved('x'))!;
+    const cancelling = applyEvent(reserved, cancellationRequested(reserved.orderId, 'StockReserved', 3))!;
+    expect(applyEvent(cancelling, paymentSucceeded(reserved.orderId, 4))).toMatchObject({ status: 'Cancelling' });
+    expect(applyEvent(cancelling, paymentFailed(reserved.orderId, 4))).toMatchObject({ status: 'Cancelling' });
+    expect(applyEvent(cancelling, paymentTimedOut(reserved.orderId, 4))).toMatchObject({ status: 'Cancelling' });
+  });
+
+  it('keeps Cancelled for a late payment and its refund', () => {
+    const placed = applyEvent(null, orderPlaced())!;
+    const id = placed.orderId;
+    const cancelled = [cancellationRequested(id, 'Placed', 2), orderCancelled(id, 3)].reduce((s, e) => applyEvent(s, e)!, placed);
+    expect(applyEvent(cancelled, latePaymentIgnored(id, 4))).toMatchObject({ status: 'Cancelled', version: 4 });
   });
 
   it('rejects an OrderPlaced with a malformed payload', () => {

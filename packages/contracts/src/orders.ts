@@ -82,6 +82,25 @@ export type LatePaymentIgnoredEvent = z.infer<typeof latePaymentIgnoredEventSche
 export const paymentRefundedEventSchema = eventSchema('PaymentRefunded', z.object({ paymentId: z.uuid() }));
 export type PaymentRefundedEvent = z.infer<typeof paymentRefundedEventSchema>;
 
+/** The states an Order can be cancelled from. */
+export const cancellableStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid']);
+export type CancellableStatus = z.infer<typeof cancellableStatusSchema>;
+
+export const cancellationRequestedEventSchema = eventSchema(
+  'CancellationRequested',
+  z.object({ reason: z.string().min(1), fromState: cancellableStatusSchema }),
+);
+export type CancellationRequestedEvent = z.infer<typeof cancellationRequestedEventSchema>;
+
+export const orderCancelledEventSchema = eventSchema('OrderCancelled', z.object({ reason: z.string().min(1) }));
+export type OrderCancelledEvent = z.infer<typeof orderCancelledEventSchema>;
+
+export const DEFAULT_CANCEL_REASON = 'customer_request';
+export const cancelOrderRequestSchema = z.object({ reason: z.string().trim().min(1).max(200).default(DEFAULT_CANCEL_REASON) });
+export type CancelOrderRequest = z.infer<typeof cancelOrderRequestSchema>;
+export const cancelOrderResponseSchema = z.object({ orderId: z.uuid() });
+export type CancelOrderResponse = z.infer<typeof cancelOrderResponseSchema>;
+
 // ---- background jobs ----
 
 /** The BullMQ queue of Payment deadline jobs, and the job each Order gets once its charge is sent. */
@@ -92,7 +111,7 @@ export type PaymentDeadlineJob = z.infer<typeof paymentDeadlineJobSchema>;
 
 // ---- query side: read model ----
 
-export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'ReleasingStock', 'PaymentFailed', 'Expiring', 'Expired', 'Rejected']);
+export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'ReleasingStock', 'PaymentFailed', 'Expiring', 'Expired', 'Cancelling', 'Cancelled', 'Rejected']);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
 
 export const orderSummarySchema = z.object({

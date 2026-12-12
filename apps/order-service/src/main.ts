@@ -9,6 +9,7 @@ import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
 import { readStream } from './eventstore';
 import { orderMigrations } from './migrations';
+import { createCancelOrder } from './cancel-order';
 import { createPlaceOrder } from './place-order';
 import { startOrderRuntime } from './runtime';
 
@@ -56,6 +57,7 @@ const runtime = await startOrderRuntime({
 const app = buildApp({
   serviceName: 'order-service',
   placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }),
+  cancelOrder: createCancelOrder({ pool, catalogue: seedCatalogue }),
   readEvents: (orderId) => readStream(pool, orderId),
 });
 

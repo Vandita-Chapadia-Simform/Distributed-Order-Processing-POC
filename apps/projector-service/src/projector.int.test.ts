@@ -4,8 +4,10 @@ import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type Tes
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import {
+  cancellationRequested,
   latePaymentIgnored,
   orderConfirmed,
+  orderCancelled,
   orderExpired,
   orderPlaced,
   orderRejected,
@@ -172,6 +174,21 @@ describe('GET /orders/:id/timeline', () => {
       [7, 'PaymentRefunded'],
     ]);
     expect(entries[2]).toMatchObject({ actor: { id: 'payment-deadline' } });
+  });
+
+  it('shows a cancelled order as Cancelling until it is done, then Cancelled, with who asked on the timeline', async () => {
+    const placed = orderPlaced();
+    const id = placed.streamId;
+    const status = async () => (await get(id)).json().status;
+    for (const event of [placed, cancellationRequested(id, 'Placed', 2), stockReserved(id, 3)]) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await get(id)).json().version === 3);
+    expect(await status()).toBe('Cancelling');
+
+    for (const event of [stockReleased(id, 4), orderCancelled(id, 5)]) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await status()) === 'Cancelled');
+    const { entries } = orderTimelineSchema.parse((await timeline(id)).json());
+    expect(entries.map((e) => e.type)).toEqual(['OrderPlaced', 'CancellationRequested', 'StockReserved', 'StockReleased', 'OrderCancelled']);
+    expect(entries[1]).toMatchObject({ actor: { kind: 'customer', id: 'cust-1' }, payload: { reason: 'customer_request', fromState: 'Placed' } });
   });
 
   it('answers 404 with Retry-After until the projection has caught up, and 400 for a bad id', async () => {
