@@ -1,0 +1,17 @@
+{
+  "name": "@dop/order-service",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dop/config": "workspace:*",
+    "@dop/contracts": "workspace:*",
+    "fastify": "^5.12.9",
+    "zod": "^4.6.7"
+  }
+}
