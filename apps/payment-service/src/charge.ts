@@ -14,7 +14,7 @@ export interface ChargeRow {
 }
 
 /** The reply a settled charge is answered with; null while it is still pending. */
-export function answer(command: Parameters<typeof replyRow>[0], payment: ChargeRow) {
+export function chargeReply(command: Parameters<typeof replyRow>[0], payment: ChargeRow) {
   switch (payment.status) {
     case 'succeeded':
       return replyRow(command, { type: 'PaymentSucceeded', payload: { paymentId: payment.payment_id, amount: payment.amount } });
@@ -48,7 +48,7 @@ export async function chargePayment(
     [command.orderId],
   );
   if (existing.rows[0]) {
-    const reply = answer(command, existing.rows[0]);
+    const reply = chargeReply(command, existing.rows[0]);
     if (reply) await enqueue(client, [reply]);
     return;
   }
@@ -64,6 +64,6 @@ export async function chargePayment(
      VALUES ($1, $2, 'charge', $3, $4, $5, $6, CASE WHEN $7::int IS NULL THEN NULL ELSE now() + $7::int * interval '1 millisecond' END, $8, $9)`,
     [paymentId, command.orderId, outcome.status, amount, simulate, reason, replyAfterMs, command.messageId, command.correlationId],
   );
-  const reply = answer(command, { payment_id: paymentId, status: outcome.status, amount, reason });
+  const reply = chargeReply(command, { payment_id: paymentId, status: outcome.status, amount, reason });
   if (reply) await enqueue(client, [reply]);
 }

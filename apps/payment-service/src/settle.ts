@@ -1,6 +1,6 @@
 import { withTransaction, type Pool } from '@dop/db';
 import { enqueue } from '@dop/outbox';
-import { answer } from './charge';
+import { chargeReply } from './charge';
 
 interface DueCharge {
   payment_id: string;
@@ -25,11 +25,11 @@ export async function settleDuePayments(pool: Pool, batchSize = 20): Promise<num
     );
     for (const charge of due.rows) {
       await client.query("UPDATE payments SET status = 'succeeded', reply_at = NULL WHERE payment_id = $1", [charge.payment_id]);
-      const reply = answer(
+      const reply = chargeReply(
         { messageId: charge.command_id, orderId: charge.order_id, correlationId: charge.correlation_id },
         { payment_id: charge.payment_id, status: 'succeeded', amount: charge.amount, reason: null },
       );
-      await enqueue(client, [reply!]);
+      if (reply) await enqueue(client, [reply]);
     }
     return due.rows.length;
   });

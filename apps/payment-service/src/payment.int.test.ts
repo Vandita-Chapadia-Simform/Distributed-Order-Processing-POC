@@ -293,6 +293,16 @@ describe('refunding', () => {
     ['an order that was never charged', async () => ({ orderId: randomUUID(), paymentId: randomUUID() })],
     ['a payment id that is not the order\'s charge', async () => ({ ...(await chargedOrder()), paymentId: randomUUID() })],
     [
+      'a charge the provider never answered',
+      async () => {
+        const c = charge('hang');
+        await send(c);
+        await waitFor(async () => (await paymentRows(c.orderId))[0]);
+        const [row] = await paymentRows(c.orderId);
+        return { orderId: c.orderId, paymentId: row.payment_id as string };
+      },
+    ],
+    [
       'a charge that was declined',
       async () => {
         const c = charge('decline');

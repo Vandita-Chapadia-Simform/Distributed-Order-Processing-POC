@@ -77,7 +77,8 @@ export function outstandingCommand(state: OrderState | null): OrderSagaCommand['
  * Events mean a reply arrived, so the order moved on: send the command of the state it reached.
  * No events (a duplicate or late reply) means nothing moved and nothing is sent. Events that leave the
  * order waiting on the same command (a late payment while the stock is still being released) send nothing
- * either, so the command already outstanding is not sent twice.
+ * either, so the command already outstanding is not sent twice. This compares command types: a state that
+ * must send the same type again (a second refund, say) has to change what this compares.
  */
 export function nextCommands(before: OrderState | null, events: OrderEvent[]): OrderSagaCommand[] {
   if (events.length === 0) return [];

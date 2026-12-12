@@ -192,7 +192,7 @@ function placeOrder(state: OrderState | null, command: PlaceOrder, catalogue: Ca
   ];
 }
 
-const expired: OrderEvent = { type: 'OrderExpired', payload: { reason: 'payment_timeout' } };
+const orderExpiredEvent: OrderEvent = { type: 'OrderExpired', payload: { reason: 'payment_timeout' } };
 
 /** Expiring or already Expired: the order is no longer waiting for its payment. */
 const isExpiring = (state: OrderState) => state.status === 'Expiring' || state.status === 'Expired';
@@ -235,14 +235,14 @@ export function decide(state: OrderState | null, command: OrderCommand, catalogu
       const release: OrderEvent = { type: 'StockReleased', payload: { reservationId: command.reservationId } };
       if (state.status === 'ReleasingStock') return [release];
       if (state.status !== 'Expiring' || state.stockReleased) return [];
-      return refundPending(state) ? [release] : [release, expired];
+      return refundPending(state) ? [release] : [release, orderExpiredEvent];
     }
     case 'RecordPaymentTimedOut':
       return state.status === 'StockReserved' ? [{ type: 'PaymentTimedOut', payload: { deadlineAt: command.deadlineAt } }] : [];
     case 'RecordPaymentRefunded': {
       if (!isExpiring(state) || !refundPending(state) || state.latePaymentId !== command.paymentId) return [];
       const refund: OrderEvent = { type: 'PaymentRefunded', payload: { paymentId: command.paymentId } };
-      return state.status === 'Expiring' && state.stockReleased ? [refund, expired] : [refund];
+      return state.status === 'Expiring' && state.stockReleased ? [refund, orderExpiredEvent] : [refund];
     }
   }
 }

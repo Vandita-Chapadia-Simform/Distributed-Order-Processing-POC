@@ -34,7 +34,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 
 ### payment-service
 - **Responsibility:** charge and refund through the mock `PaymentProvider` port.
-- **Owned data:** `payments` DB: `payments(payment_id, order_id, kind, status, amount, simulate, reason, reply_at)` unique on `(order_id, kind)`; status `pending` is a charge the provider has not answered (`timeout`, `hang`), `inbox`, `outbox`.
+- **Owned data:** `payments` DB: `payments(payment_id, order_id, kind, status, amount, simulate, reason, reply_at, command_id, correlation_id)` unique on `(order_id, kind)`; status `pending` is a charge the provider has not answered (`timeout`, `hang`), `inbox`, `outbox`.
 - **Commands in:** `payment.charge` (carries `simulate`), `payment.refund`.
 - **Replies out:** `payment.succeeded`, `payment.declined`, `payment.refunded`.
 - **Simulation modes:** `success`; `decline`; `timeout` (succeeds after 45s, so the late-payment path runs); `hang` (never replies); `flaky` (fails transiently N times, then succeeds). Delays env-configurable.
@@ -393,7 +393,7 @@ Order-service outbox: one table, `destination` in (`stream`, `rabbit`, `schedule
 
 ```
 apps/
-  order-service/        (src/domain: aggregate, saga; src/eventstore; src/api; src/workers)
+  order-service/        (src/domain: aggregate, saga; eventstore.ts; app.ts; deadline.ts = deadline queue, publisher and worker)
   payment-service/      (src/provider: PaymentProvider port + mock)
   inventory-service/
   notification-service/

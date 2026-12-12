@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { paymentDeadlineJobId, type MessageEnvelope, type SimulationMode } from '@dop/contracts';
+import { PAYMENT_DEADLINE_QUEUE, paymentDeadlineJobId, type MessageEnvelope, type SimulationMode } from '@dop/contracts';
 import { connectRabbit, createMessage, declareTopology, deleteTopology, publishMessage, systemTopology, type Rabbit } from '@dop/messaging';
 import { createTestDb, createTestRedis, testPrefix, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
 import type { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDeadlineHandler, createDeadlineQueue, startDeadlineWorker } from './deadline';
+import { createDeadlineHandler, createDeadlineQueue, schedulePublisher, startDeadlineWorker } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
 import { readStream } from './eventstore';
 import { orderMigrations } from './migrations';
@@ -124,7 +124,6 @@ describe('the Payment deadline, end to end through BullMQ', () => {
 
 describe('retrying a deadline job', () => {
   let worker: Worker;
-  const retryQueueName = 'payment-deadline';
 
   it('is tried 3 times in all: a handler that fails twice succeeds on the third attempt, one that always fails ends in the failed set', async () => {
     // A second queue on its own prefix, so the runtime's worker does not pick these jobs up.
@@ -142,8 +141,10 @@ describe('retrying a deadline job', () => {
     const brokenOrder = randomUUID();
     worker = startDeadlineWorker({ connection: bull, prefix, handler });
     try {
+      // The jobs are added by the publisher the relay uses, so its attempts and backoff are what is tested.
+      const publish = schedulePublisher(q, { delayMs: 1, backoffMs: 20 });
       for (const orderId of [flakyOrder, brokenOrder]) {
-        await q.add(retryQueueName, { orderId }, { jobId: paymentDeadlineJobId(orderId), attempts: 3, backoff: { type: 'exponential', delay: 20 } });
+        await publish({ id: 0, destination: 'schedule', routingKey: PAYMENT_DEADLINE_QUEUE, message: { orderId } });
       }
       const flaky = await waitFor(async () => q.getJob(paymentDeadlineJobId(flakyOrder)));
       await waitFor(async () => flaky.isCompleted(), 5000, 25);
