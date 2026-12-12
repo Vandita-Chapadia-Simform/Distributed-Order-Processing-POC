@@ -1,8 +1,10 @@
 import type { PoolClient } from '@dop/db';
 
+export type ReservationStatus = 'reserved' | 'committed' | 'released';
+
 export interface Reservation {
   order_id: string;
-  status: string;
+  status: ReservationStatus;
   lines: { sku: string; qty: number }[];
 }
 
@@ -24,13 +26,13 @@ export async function lockReservation(client: PoolClient, reservationId: string,
 }
 
 /**
- * Add `onHand` and `reserved` (negative to take away) to every line's stock. Rows are locked in
+ * Take each line's quantity out of `reserved`, and also out of `onHand` when it leaves for good (a commit). Rows are locked in
  * SKU order, as reserving does, so concurrent reservations, commits and releases cannot deadlock.
  */
 export async function moveStock(
   client: PoolClient,
   lines: { sku: string; qty: number }[],
-  { onHand, reserved }: { onHand: 0 | 1 | -1; reserved: 0 | 1 | -1 },
+  { onHand, reserved }: { onHand: 0 | -1; reserved: -1 },
 ): Promise<void> {
   const ordered = [...lines].sort((a, b) => (a.sku < b.sku ? -1 : 1));
   await client.query('SELECT 1 FROM stock WHERE sku = ANY($1) ORDER BY sku FOR UPDATE', [ordered.map((l) => l.sku)]);

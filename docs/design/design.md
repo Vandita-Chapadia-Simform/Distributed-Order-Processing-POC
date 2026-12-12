@@ -306,6 +306,8 @@ sequenceDiagram
 
 A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
 
+A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (slice #10).
+
 ## 5. Event catalogue
 
 ### 5.1 Envelope (all domain events, in `packages/contracts`)

@@ -332,7 +332,7 @@ describe('stock released reply', () => {
     expect(inStream).toBe(true);
   });
 
-  it('stays in ReleasingStock for as long as no released reply arrives, as when the release command is dead-lettered', async () => {
+  it('stays in ReleasingStock when no released reply ever arrives, which is what a dead-lettered release looks like to the saga (the dead-lettering itself is covered in inventory-service)', async () => {
     const orderId = await orderAt('reserved');
     await sendReply(declined(orderId));
     await reaches(orderId, 'PaymentFailed');
