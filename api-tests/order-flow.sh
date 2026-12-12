@@ -19,7 +19,7 @@ id=$(jq -r '.orderId // empty' <<<"$resp")
 if [ -z "$id" ]; then echo "FAIL  place order: $resp"; exit 1; fi
 echo "PASS  place order -> $id"
 
-cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -d "$body" --name "same key returns the same order id" --status 202 --jq ".orderId == \"$id\""
+cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d "$body" --name "same key returns the same order id" --status 202 --jq ".orderId == \"$id\""
 
 # Eventual consistency: 404 with Retry-After until the projection catches up, then the summary.
 ok=0
@@ -31,6 +31,7 @@ done
 [ $ok = 1 ] && echo "PASS  order visible on the query side" || { echo "FAIL  order $id never became visible"; fail=1; }
 cmd "$QUERY_URL" GET "/orders/$id" --name "summary is correct" --status 200 \
   --jq '.status == "Placed" and .customerId == "flow-customer" and .simulate == "decline" and .totalCents == 8997 and (.lines | length) == 2 and .version == 1'
+cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d '{"lines":[{"sku":"SKU-GADGET","qty":9}]}' --name "same key with a different request is rejected" --status 422 --jq '.error == "idempotency_key_reused"'
 cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unknown order is 404" --status 404
 
 exit $fail
