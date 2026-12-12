@@ -15,6 +15,8 @@ curl localhost:3003/health   # inventory-service
 curl localhost:3004/health   # payment-service (mock provider)
 curl localhost:3005/health   # notification-service (emails through BullMQ to Mailpit)
 curl localhost:3006/health   # ops-api (inspect, replay and discard dead letters)
+# API docs: every service serves Swagger UI at /docs and the OpenAPI 3.1 document at /openapi.json
+#   localhost:3001/docs (orders)  3002 (read models)  3003 (inventory)  3004 (payment)  3005 (notification)  3006 (ops-api)
 ./api-tests/order-flow.sh    # place orders, follow them to their end, find their emails in Mailpit
 ./api-tests/ops-flow.sh      # park a dead letter, replay it to the limit of 5, discard it, read the audit log
 pnpm infra:down   # stop everything

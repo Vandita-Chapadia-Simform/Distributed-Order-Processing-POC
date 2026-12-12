@@ -8,6 +8,7 @@ import {
   type OrderEventsResponse,
   type PlaceOrderResponse,
 } from '@dop/contracts';
+import { registerDocs } from '@dop/docs';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import type { CancelOrderUseCase } from './cancel-order';
@@ -31,6 +32,7 @@ const customerIdFrom = (header: string | string[] | undefined) =>
 
 export function buildApp({ serviceName, placeOrder, cancelOrder, readEvents }: AppOptions) {
   const app = Fastify({ logger: false });
+  registerDocs(app, 'order-service'); // first, so it sees every route below
 
   // A JSON request with no body (a cancel needs none) is an empty object, not a parse error.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {

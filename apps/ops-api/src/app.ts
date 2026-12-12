@@ -1,4 +1,5 @@
 import { OPERATOR_HEADER, type HealthResponse } from '@dop/contracts';
+import { registerDocs } from '@dop/docs';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import type { Ops } from './ops';
@@ -14,6 +15,7 @@ const limitQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).def
 
 export function buildApp({ serviceName, ops }: AppOptions) {
   const app = Fastify({ logger: false });
+  registerDocs(app, 'ops-api'); // first, so it sees every route below
 
   app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
   if (!ops) return app;

@@ -12,6 +12,7 @@
     "@dop/config": "workspace:*",
     "@dop/contracts": "workspace:*",
     "@dop/db": "workspace:*",
+    "@dop/docs": "workspace:*",
     "@dop/messaging": "workspace:*",
     "@dop/outbox": "workspace:*",
     "fastify": "^5.12.9",

@@ -4,6 +4,7 @@ WORKDIR /repo
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY apps/order-service/package.json apps/order-service/
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/docs/package.json packages/docs/
 COPY packages/config/package.json packages/config/
 COPY packages/db/package.json packages/db/
 COPY packages/outbox/package.json packages/outbox/
