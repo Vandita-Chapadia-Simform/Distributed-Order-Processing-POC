@@ -13,7 +13,8 @@ curl localhost:3001/health   # order-service (command side)
 curl localhost:3002/health   # projector-service (query side)
 curl localhost:3003/health   # inventory-service
 curl localhost:3004/health   # payment-service (mock provider)
-./api-tests/order-flow.sh    # place orders and follow them to Confirmed
+curl localhost:3005/health   # notification-service (emails through BullMQ to Mailpit)
+./api-tests/order-flow.sh    # place orders, follow them to their end, find their emails in Mailpit
 pnpm infra:down   # stop everything
 ```
 
@@ -29,6 +30,8 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 Order requests choose how the mock payment provider behaves with `simulate`: `success`, `decline`, or `flaky` (fails transiently `FLAKY_FAILURES` times, default 2, then succeeds through the retry tiers). A `decline` order releases its stock and ends as `PaymentFailed` (it shows `ReleasingStock` until the release is confirmed); `hang` never answers and `timeout` succeeds after `TIMEOUT_REPLY_MS` (default 45 seconds, payment-service). If a payment has not answered within `PAYMENT_DEADLINE_MS` (default 30 seconds, order-service) the order shows `Expiring`, its stock is released and it ends `Expired`; a `timeout` payment that succeeds afterwards is recorded as a late payment and refunded, and the order stays `Expired`. The flaky order confirms after the first two retry tiers, about 12 seconds at the default delays. `FLAKY_FAILURES` may not exceed the number of tiers, and the retries of a flaky charge must finish within `PAYMENT_DEADLINE_MS` (the default tiers allow 2 failures in 12 seconds; 3 would take 42 seconds and the order would expire). Inventory seeds `SKU-WIDGET` (100), `SKU-GADGET` (50), `SKU-RARE` (3) and `SKU-SOLDOUT` (0).
 
 `POST :3001/orders/:id/cancel` (optional body `{"reason": "..."}`) cancels an order in `Placed`, `StockReserved` or `Paid`: it shows `Cancelling` while the reply it was waiting for lands and the compensations run one at a time (refund, then release, including committed stock), then `Cancelled`. A confirmed or otherwise finished order answers `409`; if the order keeps changing under the request, it answers `503` with `Retry-After` and records nothing.
+
+Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event sends at most one email) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`job.retry()`, for now by hand; ops-api will offer it) to deliver the email.
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 

@@ -18,7 +18,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm boundaries
-      - run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis rabbitmq
+      - run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis rabbitmq mailpit
       - run: pnpm test
 
   compose:
@@ -30,11 +30,13 @@ jobs:
           RETRY_DELAYS_MS: 200,400,800 # short tiers so the flaky-payment order confirms quickly
           PAYMENT_DEADLINE_MS: 6000 # short deadline and late reply, so the timeout orders finish quickly
           TIMEOUT_REPLY_MS: 12000
+          EMAIL_BACKOFF_MS: 200 # short backoff, so the mail-provider-down check finishes quickly
       - run: ./scripts/check-infra.sh
       - run: curl -fsS localhost:3001/health
       - run: curl -fsS localhost:3002/health
       - run: curl -fsS localhost:3003/health
       - run: curl -fsS localhost:3004/health
+      - run: curl -fsS localhost:3005/health
       - run: ./api-tests/order-flow.sh
       - if: failure()
         run: docker compose -f infra/docker-compose.yml --profile apps logs

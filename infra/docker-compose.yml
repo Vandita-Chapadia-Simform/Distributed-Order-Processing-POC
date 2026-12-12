@@ -137,6 +137,31 @@ services:
       timeout: 3s
       retries: 20
 
+  notification-service:
+    profiles: ["apps"]
+    restart: on-failure
+    build:
+      context: ..
+      dockerfile: apps/notification-service/Dockerfile
+    environment:
+      PORT: "3005"
+      DATABASE_URL: postgres://notifications_svc:notifications_svc@postgres:5432/notifications
+      REDIS_URL: redis://redis:6379
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      EMAIL_BACKOFF_MS: ${EMAIL_BACKOFF_MS:-1000}
+    ports: ["3005:3005"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mailpit: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_period: 10s
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
 volumes:
   postgres-data:
   redis-data:

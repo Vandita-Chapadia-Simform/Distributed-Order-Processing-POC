@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Place an order on order-service and read it back from projector-service.
-# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL override the defaults)
+# Place orders on order-service, read them back from projector-service, and find their emails in Mailpit.
+# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL / MAILPIT_URL override the defaults)
 cd "$(dirname "$0")/.." || exit 1
 ORDER_URL=${ORDER_URL:-http://localhost:3001}
 QUERY_URL=${QUERY_URL:-http://localhost:3002}
+MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
 fail=0
 cmd() { BASE_URL=$1 ./scripts/api.sh "${@:2}" || fail=1; }
 
@@ -14,6 +15,19 @@ wait_status() { # id status [tries]
     sleep 0.25
   done
   return 1
+}
+
+# Poll Mailpit until it holds exactly one mail about an order with a word in its subject: sent, and not twice.
+wait_mail() { # orderId word [tries]
+  for _ in $(seq 1 "${3:-80}"); do
+    n=$(curl -s "$MAILPIT_URL/api/v1/search?query=$1" | jq --arg w "$2" '[.messages[]? | select(.Subject | contains($w))] | length' 2>/dev/null)
+    [ "$n" = 1 ] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+check_mail() { # orderId word description
+  if wait_mail "$1" "$2"; then echo "PASS  $3"; else echo "FAIL  $3 (no single mail for order $1 with \"$2\" in Mailpit)"; fail=1; fi
 }
 
 key="flow-$(date +%s%N)"
@@ -39,6 +53,7 @@ for _ in $(seq 1 40); do
 done
 [ $ok = 1 ] && echo "PASS  order visible on the query side" || { echo "FAIL  order $id never became visible"; fail=1; }
 if wait_status "$id" Confirmed; then echo "PASS  order was reserved, paid and committed through RabbitMQ and reached Confirmed"; else echo "FAIL  order $id never reached Confirmed"; fail=1; fi
+check_mail "$id" confirmed "confirmation email reached the customer through BullMQ and Mailpit, once"
 cmd "$QUERY_URL" GET "/orders/$id" --name "summary is correct" --status 200 \
   --jq '.status == "Confirmed" and .customerId == "flow-customer" and .simulate == "success" and .totalCents == 8997 and (.lines | length) == 2 and .version >= 5'
 cmd "$QUERY_URL" GET "/orders/$id/timeline" --name "timeline lists every step with who and when" --status 200 \
@@ -53,12 +68,14 @@ if [ -n "$flaky" ] && wait_status "$flaky" Confirmed 160; then echo "PASS  flaky
 # Declined payment: the stock is released and the order ends as PaymentFailed, with the reason in its history.
 declined=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-declined" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"decline"}' | jq -r '.orderId // empty')
 if [ -n "$declined" ] && wait_status "$declined" PaymentFailed; then echo "PASS  declined payment released the stock and the order is PaymentFailed"; else echo "FAIL  declined order $declined never reached PaymentFailed"; fail=1; fi
+check_mail "$declined" failed "payment-failed email was sent"
 cmd "$QUERY_URL" GET "/orders/$declined/timeline" --name "timeline records the decline reason and the release" --status 200 \
   --jq '([.entries[].type] | index("PaymentFailed") < index("StockReleased")) and .entries[2].payload.reason == "card_declined"'
 
 # Payment deadline: a payment that never answers expires the order and releases its stock.
 hung=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-hang" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"hang"}' | jq -r '.orderId // empty')
 if [ -n "$hung" ] && wait_status "$hung" Expired 240; then echo "PASS  hung payment passed the deadline and the order is Expired"; else echo "FAIL  hung order $hung never reached Expired"; fail=1; fi
+check_mail "$hung" expired "expiry email was sent"
 cmd "$QUERY_URL" GET "/orders/$hung/timeline" --name "timeline shows the timeout, the release and the expiry, and no refund" --status 200 \
   --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentTimedOut","StockReleased","OrderExpired"]'
 
@@ -83,6 +100,7 @@ held=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-cancel" -H 
 if [ -n "$held" ] && wait_status "$held" StockReserved; then echo "PASS  order awaiting its payment is StockReserved"; else echo "FAIL  order $held never reached StockReserved"; fail=1; fi
 cmd "$ORDER_URL" POST "/orders/$held/cancel" -H "X-Customer-Id: flow-customer" -d '{"reason":"changed my mind"}' --name "an order awaiting its payment can be cancelled" --status 202
 if wait_status "$held" Cancelled 240; then echo "PASS  cancelled order released its stock and is Cancelled"; else echo "FAIL  cancelled order $held never reached Cancelled"; fail=1; fi
+check_mail "$held" cancelled "cancellation email was sent"
 cmd "$QUERY_URL" GET "/orders/$held/timeline" --name "timeline records who cancelled, the deadline, the release and the end" --status 200 \
   --jq '[.entries[].type] == ["OrderPlaced","StockReserved","CancellationRequested","PaymentTimedOut","StockReleased","OrderCancelled"] and .entries[2].actor.id == "flow-customer" and .entries[2].payload.reason == "changed my mind"'
 cmd "$ORDER_URL" POST "/orders/$held/cancel" --name "a cancelled order cannot be cancelled again" --status 409
@@ -90,6 +108,7 @@ cmd "$ORDER_URL" POST "/orders/$held/cancel" --name "a cancelled order cannot be
 # Out of stock: the zero-stock SKU is rejected.
 soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')
 if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of-stock order is Rejected"; else echo "FAIL  sold-out order $soldout was not Rejected"; fail=1; fi
+check_mail "$soldout" "could not be placed" "out-of-stock email was sent"
 cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d '{"lines":[{"sku":"SKU-GADGET","qty":9}]}' --name "same key with a different request is rejected" --status 422 --jq '.error == "idempotency_key_reused"'
 cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unknown order is 404" --status 404
 

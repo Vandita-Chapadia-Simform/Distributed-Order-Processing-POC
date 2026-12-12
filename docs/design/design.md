@@ -41,9 +41,10 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 
 ### notification-service
 - **Responsibility:** turn selected order events into emails.
-- **Owned data:** `notifications` DB: `inbox`, `email_log`.
-- **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`.
-- **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it.
+- **Owned data:** `notifications` DB: `inbox`, `order_contacts(order_id, customer_id)`, `email_log(event_id, order_id, template, recipient, status, attempts, last_error, ...)`.
+- **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`. It also reads `OrderPlaced`, only to remember whose order it is: the events that end an order do not carry the customer. The consumer is a single reader of an ordered stream, so `OrderPlaced` is always seen first; an order it never saw is logged `skipped` rather than blocking every email behind it.
+- **Recipient:** the POC keeps no addresses; the customer id becomes `<customer>@customers.example.test`.
+- **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it. The inbox row, the `email_log` row and the job are written together (the job is added before the commit, so a failed add rolls the inbox row back and the retry sends it; a lost commit re-adds the same job id, which BullMQ ignores). `email_log.status` runs `queued`, `retrying`, `sent` or `failed`, and a job whose mail already went out is not sent again if it runs again. A job that fails with the provider down carries the connection error as its failed reason.
 
 ### projector-service (query side)
 - **Responsibility:** build read models and serve GETs.

@@ -73,6 +73,55 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  apps/notification-service:
+    dependencies:
+      '@dop/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@dop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@dop/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@dop/messaging':
+        specifier: workspace:*
+        version: link:../../packages/messaging
+      '@dop/streams':
+        specifier: workspace:*
+        version: link:../../packages/streams
+      bullmq:
+        specifier: ^6.7.14
+        version: 6.7.14(ioredis@6.1.1)(pg@8.23.1)
+      fastify:
+        specifier: ^5.12.9
+        version: 5.12.9
+      ioredis:
+        specifier: ^6.1.1
+        version: 6.1.1
+      nodemailer:
+        specifier: ^10.6.6
+        version: 10.6.6
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@dop/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      '@types/nodemailer':
+        specifier: ^8.0.2
+        version: 8.0.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   apps/order-service:
     dependencies:
       '@dop/config':
@@ -697,6 +746,9 @@ packages:
   '@types/node@26.6.12':
     resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
+  '@types/nodemailer@8.0.2':
+    resolution: {integrity: sha512-c7M5ox8p0nEOfbJ2E9Qcmt8/QCu/VzsiAhzBiZbvky2PhKZDHpKB3sQHBM5MEZNkCfBOaS6S9//AGPRTNB7IaA==}
+
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
 
@@ -1287,6 +1339,10 @@ packages:
   node-gyp-build-optional-packages@5.2.2:
     resolution: {integrity: sha512-s+w+rBWnpTMwSFbaE0UXsRlg7hU4FjekKU4eyAih5T8nJuNZT1nNsskXpxmeqSK9UzkBl6UgRlnKc8hz8IEqOw==}
     hasBin: true
+
+  nodemailer@10.6.6:
+    resolution: {integrity: sha512-ExGtgSByaI7csV6iLLlyFGMRo8c9xvVR+p8zvnguI4/ndjIHpAiSlA3mK7G6GGzl6IkCUvdt2ibUnf4SBDOHoA==}
+    engines: {node: '>=20.0.0'}
 
   obug@3.0.0:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
@@ -1977,6 +2033,10 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/nodemailer@8.0.2':
+    dependencies:
+      '@types/node': 26.6.12
+
   '@types/pg@8.23.1':
     dependencies:
       '@types/node': 26.6.12
@@ -2606,6 +2666,8 @@ snapshots:
     dependencies:
       detect-libc: 2.1.2
     optional: true
+
+  nodemailer@10.6.6: {}
 
   obug@3.0.0: {}
 
