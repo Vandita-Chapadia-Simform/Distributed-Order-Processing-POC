@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "boundaries": "depcruise apps packages --config .dependency-cruiser.cjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude \"**/*.int.test.ts\""
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

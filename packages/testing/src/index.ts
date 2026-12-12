@@ -1,0 +1,79 @@
+import { randomUUID } from 'node:crypto';
+import { createPool, migrate, type Migration, type Pool } from '@dop/db';
+import pg from 'pg';
+import { Redis } from 'ioredis';
+
+/** Connection strings for the Compose infrastructure; override with env in CI or elsewhere. */
+export const testUrls = {
+  orders: process.env.TEST_ORDERS_DATABASE_URL ?? 'postgres://orders_svc:orders_svc@localhost:5433/orders',
+  projections:
+    process.env.TEST_PROJECTIONS_DATABASE_URL ?? 'postgres://projector_svc:projector_svc@localhost:5433/projections',
+  redis: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
+};
+
+export interface TestDb {
+  pool: Pool;
+  schema: string;
+  /** Drop the schema and close the pool. */
+  drop(): Promise<void>;
+}
+
+/** A private schema in a service database, migrated and thrown away per test file. */
+export async function createTestDb(url: string, migrations: Migration[]): Promise<TestDb> {
+  const schema = `test_${randomUUID().replace(/-/g, '')}`;
+  const admin = new pg.Client({ connectionString: url });
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  const pool = createPool(url, { schema });
+  await migrate(pool, migrations);
+  return {
+    pool,
+    schema,
+    async drop() {
+      await pool.end();
+      const c = new pg.Client({ connectionString: url });
+      await c.connect();
+      await c.query(`DROP SCHEMA ${schema} CASCADE`);
+      await c.end();
+    },
+  };
+}
+
+export interface TestRedis {
+  redis: Redis;
+  /** A new connection, for a blocking consumer. */
+  connect(): Redis;
+  /** A stream name unique to this test file. */
+  stream: string;
+  drop(): Promise<void>;
+}
+
+export function createTestRedis(): TestRedis {
+  const stream = `test.orders.events.${randomUUID()}`;
+  const extra: Redis[] = [];
+  const redis = new Redis(testUrls.redis);
+  return {
+    redis,
+    stream,
+    connect() {
+      const r = new Redis(testUrls.redis);
+      extra.push(r);
+      return r;
+    },
+    async drop() {
+      await redis.del(stream);
+      await Promise.all([redis.quit(), ...extra.map((r) => r.quit())]);
+    },
+  };
+}
+
+export async function waitFor<T>(probe: () => Promise<T | undefined | false>, timeoutMs = 5000, stepMs = 50): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await probe();
+    if (v) return v;
+    if (Date.now() > deadline) throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
