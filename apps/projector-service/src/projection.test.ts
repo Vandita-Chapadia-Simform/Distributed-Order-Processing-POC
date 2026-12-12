@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderPlaced } from './fixtures';
+import { orderPlaced, orderRejected, stockReserved } from './fixtures';
 import { applyEvent } from './projection';
 
 describe('order summary projection', () => {
@@ -21,6 +21,16 @@ describe('order summary projection', () => {
     const placed = applyEvent(null, orderPlaced());
     const next = applyEvent(placed, orderPlaced({ type: 'SomethingNew', version: 2, streamId: placed!.orderId, payload: {} }));
     expect(next).toEqual({ ...placed, version: 2 });
+  });
+
+  it('shows StockReserved once the stock is reserved', () => {
+    const placed = applyEvent(null, orderPlaced())!;
+    expect(applyEvent(placed, stockReserved(placed.orderId))).toEqual({ ...placed, status: 'StockReserved', version: 2 });
+  });
+
+  it('shows Rejected when the order is rejected', () => {
+    const placed = applyEvent(null, orderPlaced())!;
+    expect(applyEvent(placed, orderRejected(placed.orderId))).toEqual({ ...placed, status: 'Rejected', version: 2 });
   });
 
   it('rejects an OrderPlaced with a malformed payload', () => {

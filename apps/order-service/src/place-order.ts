@@ -2,7 +2,9 @@ import { ANONYMOUS_CUSTOMER_ID, type SimulationMode } from '@dop/contracts';
 import { withTransaction, type Pool } from '@dop/db';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Catalogue } from './domain/catalogue';
+import { enqueueSagaCommands } from './commands';
 import { decide, type PlaceOrder } from './domain/order';
+import { nextCommands } from './domain/saga';
 import { appendEvents } from './eventstore';
 
 export interface PlaceOrderInput {
@@ -57,14 +59,17 @@ export function createPlaceOrder({ pool, catalogue, newId = randomUUID }: PlaceO
       }
 
       const command: PlaceOrder = { type: 'PlaceOrder', orderId, customerId, lines, simulate };
-      await appendEvents(client, {
+      const events = decide(null, command, catalogue);
+      const [placed] = await appendEvents(client, {
         streamId: orderId,
         expectedVersion: 0,
-        events: decide(null, command, catalogue),
+        events,
         actor: { kind: 'customer', id: customerId },
         correlationId: orderId,
         causationId: idempotencyKey,
       });
+      // The saga's first command, queued after the event in the same transaction.
+      await enqueueSagaCommands(client, nextCommands(null, events), { orderId, causationId: placed!.eventId });
       return { orderId };
     });
 }

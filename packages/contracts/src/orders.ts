@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { eventSchema } from './envelope';
+import { missingLineSchema } from './inventory';
 
 export const ORDER_EVENTS_STREAM = 'orders.events';
 
@@ -39,11 +40,26 @@ export type OrderPlacedPayload = z.infer<typeof orderPlacedPayloadSchema>;
 export const orderPlacedEventSchema = eventSchema('OrderPlaced', orderPlacedPayloadSchema);
 export type OrderPlacedEvent = z.infer<typeof orderPlacedEventSchema>;
 
+export const stockReservedEventSchema = eventSchema('StockReserved', z.object({ reservationId: z.uuid() }));
+export type StockReservedEvent = z.infer<typeof stockReservedEventSchema>;
+
+export const orderRejectedPayloadSchema = z.object({
+  reason: z.literal('out_of_stock'),
+  missingLines: z.array(missingLineSchema).min(1),
+});
+export type OrderRejectedPayload = z.infer<typeof orderRejectedPayloadSchema>;
+export const orderRejectedEventSchema = eventSchema('OrderRejected', orderRejectedPayloadSchema);
+export type OrderRejectedEvent = z.infer<typeof orderRejectedEventSchema>;
+
 // ---- query side: read model ----
+
+export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Rejected']);
+export type OrderStatus = z.infer<typeof orderStatusSchema>;
+
 
 export const orderSummarySchema = z.object({
   orderId: z.uuid(),
-  status: z.string(),
+  status: orderStatusSchema,
   customerId: z.string(),
   totalCents: z.number().int().nonnegative(),
   lines: z.array(orderLineSchema),

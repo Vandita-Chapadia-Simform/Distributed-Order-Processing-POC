@@ -1,0 +1,151 @@
+import { randomUUID } from 'node:crypto';
+import { testPrefix, testUrls, waitFor } from '@dop/testing';
+import type { GetMessage } from 'amqplib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  connectRabbit,
+  consumeQueue,
+  DEFAULT_RETRY_DELAYS_MS,
+  declareTopology,
+  deleteTopology,
+  deadLetterQueueName,
+  parseRetryDelays,
+  publishMessage,
+  retryQueueName,
+  systemTopology,
+  type Rabbit,
+} from './index';
+
+const DELAYS = [40, 80, 120];
+let rabbit: Rabbit;
+const topo = systemTopology({ prefix: testPrefix(), retryDelaysMs: DELAYS });
+const work = topo.queues.inventoryCommands;
+const msg = () => ({ messageId: randomUUID(), type: 'ReserveStock', n: 1 });
+
+beforeAll(async () => {
+  rabbit = await connectRabbit(testUrls.rabbit);
+  await declareTopology(rabbit.channel, topo.spec);
+});
+afterAll(async () => {
+  await deleteTopology(rabbit.channel, topo.spec);
+  await rabbit.close();
+});
+
+async function drain(queue: string): Promise<GetMessage[]> {
+  const out: GetMessage[] = [];
+  for (;;) {
+    const m = await rabbit.channel.get(queue, { noAck: true });
+    if (!m) return out;
+    out.push(m);
+  }
+}
+
+describe('retry delays', () => {
+  it('defaults to 2s, 10s, 30s and reads a comma-separated override', () => {
+    expect(DEFAULT_RETRY_DELAYS_MS).toEqual([2000, 10_000, 30_000]);
+    expect(parseRetryDelays(undefined)).toEqual([2000, 10_000, 30_000]);
+    expect(parseRetryDelays('5000, 30000,120000')).toEqual([5000, 30_000, 120_000]);
+  });
+
+  it('rejects anything that is not a list of positive integers', () => {
+    for (const bad of ['abc', '1000,-5', '0', '1.5,2']) expect(() => parseRetryDelays(bad)).toThrow(/Invalid retry delays/);
+  });
+});
+
+describe('declareTopology', () => {
+  it('declares exchanges, work queues, retry tiers and a DLQ that route messages', async () => {
+    for (const tier of [1, 2, 3]) await rabbit.channel.checkQueue(retryQueueName(work, tier));
+    await rabbit.channel.checkQueue(deadLetterQueueName(work));
+    await rabbit.channel.checkQueue(topo.queues.orderReplies);
+
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await publishMessage(rabbit.channel, topo.exchanges.replies, 'inventory.reserved', msg());
+    await waitFor(async () => (await rabbit.channel.checkQueue(work)).messageCount === 1);
+    await waitFor(async () => (await rabbit.channel.checkQueue(topo.queues.orderReplies)).messageCount === 1);
+    await drain(work);
+    await drain(topo.queues.orderReplies);
+  });
+
+  it('is idempotent: declaring twice changes nothing', async () => {
+    await declareTopology(rabbit.channel, topo.spec);
+    await declareTopology(rabbit.channel, topo.spec);
+  });
+
+  it('sends a retry-tier message back to the work queue after that tier delay', async () => {
+    const started = Date.now();
+    rabbit.channel.sendToQueue(retryQueueName(work, 2), Buffer.from(JSON.stringify(msg())), { persistent: true });
+    await waitFor(async () => (await rabbit.channel.checkQueue(work)).messageCount === 1, 3000, 10);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(DELAYS[1]! - 10);
+    await drain(work);
+  });
+});
+
+describe('consumeQueue', () => {
+  it('acknowledges a message once its handler succeeds', async () => {
+    const seen: unknown[] = [];
+    const consumer = await consumeQueue({ channel: rabbit.channel, queue: work, service: 'svc', retryDelaysMs: DELAYS, handler: async (m) => void seen.push(m) });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await waitFor(async () => seen.length === 1);
+    await consumer.stop();
+    expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('retries a transient failure through the tiers and then succeeds', async () => {
+    const attempts: number[] = [];
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'svc',
+      retryDelaysMs: DELAYS,
+      handler: async (_m, info) => {
+        attempts.push(info.attempt);
+        if (info.attempt < 2) throw new Error('transient');
+      },
+    });
+    const started = Date.now();
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await waitFor(async () => attempts.length === 3, 5000, 10);
+    await consumer.stop();
+    expect(attempts).toEqual([0, 1, 2]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(DELAYS[0]! + DELAYS[1]! - 20);
+    expect((await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount).toBe(0);
+  });
+
+  it('dead-letters a message after 1 delivery + 3 retries, with failure headers and the original body', async () => {
+    const attempts: number[] = [];
+    const original = msg();
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'inventory-service',
+      retryDelaysMs: DELAYS,
+      handler: async (_m, info) => {
+        attempts.push(info.attempt);
+        throw new Error('db is down');
+      },
+    });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', original);
+    await waitFor(async () => (await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount === 1, 5000, 10);
+    await consumer.stop();
+
+    expect(attempts).toEqual([0, 1, 2, 3]);
+    const [dead] = await drain(deadLetterQueueName(work));
+    expect(JSON.parse(dead!.content.toString())).toEqual(original);
+    expect(dead!.properties.headers).toMatchObject({
+      'x-attempt': 4,
+      'x-failure-reason': 'db is down',
+      'x-failed-service': 'inventory-service',
+      'x-original-queue': work,
+    });
+    expect(Date.parse(dead!.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('treats an unparseable body as a failure that ends in the DLQ', async () => {
+    const consumer = await consumeQueue({ channel: rabbit.channel, queue: work, service: 'svc', retryDelaysMs: [10, 10, 10], handler: async () => undefined });
+    rabbit.channel.sendToQueue(work, Buffer.from('{not json'), { persistent: true });
+    await waitFor(async () => (await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount === 1, 5000, 10);
+    await consumer.stop();
+    await drain(deadLetterQueueName(work));
+  });
+});

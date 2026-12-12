@@ -11,6 +11,7 @@ pnpm install
 pnpm up           # infra + services (Compose profile "apps"); waits until healthy
 curl localhost:3001/health   # order-service (command side)
 curl localhost:3002/health   # projector-service (query side)
+curl localhost:3003/health   # inventory-service
 ./api-tests/order-flow.sh    # place an order, read it back
 pnpm infra:down   # stop everything
 ```
@@ -20,7 +21,7 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 | Infra | Address |
 |---|---|
 | Postgres | localhost:5433 (a database and role per service, see `infra/postgres/init.sql`) |
-| RabbitMQ | localhost:5672, management UI localhost:15672 (guest/guest) |
+| RabbitMQ | localhost:5672, management UI localhost:15672 (guest/guest); retry delays via `RETRY_DELAYS_MS` (default `2000,10000,30000`) |
 | Redis (AOF on) | localhost:6379 |
 | Mailpit | SMTP localhost:1025, UI localhost:8025 |
 
@@ -30,7 +31,7 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
 ```
 
-Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_REDIS_URL`.
+Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_INVENTORY_DATABASE_URL`, `TEST_REDIS_URL` and `TEST_RABBIT_URL`. Tests use their own prefixed exchanges and queues.
 
 ```bash
 ./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)

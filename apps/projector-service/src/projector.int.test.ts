@@ -3,7 +3,7 @@ import { publishEvent } from '@dop/streams';
 import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
-import { orderPlaced } from './fixtures';
+import { orderPlaced, orderRejected, stockReserved } from './fixtures';
 import { projectorMigrations } from './migrations';
 import { GapError, handleEvent, startProjector, type RunningProjector } from './projection';
 
@@ -70,6 +70,27 @@ describe('projection through the Redis Stream', () => {
     const rows = (await db.pool.query('SELECT version FROM order_summary WHERE order_id = $1', [event.streamId])).rows;
     expect(rows).toEqual([{ version: 1 }]);
     expect(await checkpoint(event.streamId)).toBe(1);
+  });
+});
+
+describe('order status through the stream', () => {
+  const statusOf = async (id: string) => (await get(id)).json().status;
+
+  it('follows an order from Placed to StockReserved', async () => {
+    const placed = orderPlaced();
+    await publishEvent(rd.redis, rd.stream, placed);
+    await waitFor(async () => (await statusOf(placed.streamId)) === 'Placed');
+    await publishEvent(rd.redis, rd.stream, stockReserved(placed.streamId));
+    await waitFor(async () => (await statusOf(placed.streamId)) === 'StockReserved');
+    expect((await get(placed.streamId)).json().version).toBe(2);
+    expect(await checkpoint(placed.streamId)).toBe(2);
+  });
+
+  it('follows an order from Placed to Rejected', async () => {
+    const placed = orderPlaced();
+    await publishEvent(rd.redis, rd.stream, placed);
+    await publishEvent(rd.redis, rd.stream, orderRejected(placed.streamId));
+    await waitFor(async () => (await statusOf(placed.streamId)) === 'Rejected');
   });
 });
 

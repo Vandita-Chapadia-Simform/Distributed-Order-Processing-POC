@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventEnvelope } from '@dop/contracts';
 
 /** An OrderPlaced envelope as order-service publishes it. */
-export function orderPlaced(over: Partial<EventEnvelope> = {}, orderId = randomUUID()): EventEnvelope {
+export function orderPlaced(over: Partial<EventEnvelope> = {}, orderId: string = randomUUID()): EventEnvelope {
   return {
     eventId: randomUUID(),
     schemaVersion: 1,
@@ -21,4 +21,23 @@ export function orderPlaced(over: Partial<EventEnvelope> = {}, orderId = randomU
     },
     ...over,
   };
+}
+
+export function stockReserved(orderId: string, version = 2): EventEnvelope {
+  return orderPlaced(
+    { type: 'StockReserved', version, payload: { reservationId: randomUUID() }, actor: { kind: 'system', id: 'inventory-service' } },
+    orderId,
+  );
+}
+
+export function orderRejected(orderId: string, version = 2): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'OrderRejected',
+      version,
+      payload: { reason: 'out_of_stock', missingLines: [{ sku: 'SKU-SOLDOUT', requested: 1, available: 0 }] },
+      actor: { kind: 'system', id: 'inventory-service' },
+    },
+    orderId,
+  );
 }

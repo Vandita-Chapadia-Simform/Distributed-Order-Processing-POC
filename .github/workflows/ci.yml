@@ -18,7 +18,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm boundaries
-      - run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis
+      - run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis rabbitmq
       - run: pnpm test
 
   compose:
@@ -29,6 +29,7 @@ jobs:
       - run: ./scripts/check-infra.sh
       - run: curl -fsS localhost:3001/health
       - run: curl -fsS localhost:3002/health
+      - run: curl -fsS localhost:3003/health
       - run: ./api-tests/order-flow.sh
       - if: failure()
         run: docker compose -f infra/docker-compose.yml --profile apps logs

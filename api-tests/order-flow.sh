@@ -7,6 +7,15 @@ QUERY_URL=${QUERY_URL:-http://localhost:3002}
 fail=0
 cmd() { BASE_URL=$1 ./scripts/api.sh "${@:2}" || fail=1; }
 
+# Poll the query side until an order reaches a status (eventual consistency across the broker hops).
+wait_status() { # id status
+  for _ in $(seq 1 60); do
+    [ "$(curl -s "$QUERY_URL/orders/$1" | jq -r '.status // empty')" = "$2" ] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+
 key="flow-$(date +%s%N)"
 body='{"lines":[{"sku":"SKU-WIDGET","qty":2},{"sku":"SKU-GADGET","qty":1}],"simulate":"decline"}'
 
@@ -29,8 +38,13 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 [ $ok = 1 ] && echo "PASS  order visible on the query side" || { echo "FAIL  order $id never became visible"; fail=1; }
+if wait_status "$id" StockReserved; then echo "PASS  stock was reserved through RabbitMQ"; else echo "FAIL  order $id never reached StockReserved"; fail=1; fi
 cmd "$QUERY_URL" GET "/orders/$id" --name "summary is correct" --status 200 \
-  --jq '.status == "Placed" and .customerId == "flow-customer" and .simulate == "decline" and .totalCents == 8997 and (.lines | length) == 2 and .version == 1'
+  --jq '.status == "StockReserved" and .customerId == "flow-customer" and .simulate == "decline" and .totalCents == 8997 and (.lines | length) == 2 and .version == 2'
+
+# Out of stock: the zero-stock SKU is rejected.
+soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')
+if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of-stock order is Rejected"; else echo "FAIL  sold-out order $soldout was not Rejected"; fail=1; fi
 cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d '{"lines":[{"sku":"SKU-GADGET","qty":9}]}' --name "same key with a different request is rejected" --status 422 --jq '.error == "idempotency_key_reused"'
 cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unknown order is 404" --status 404
 
