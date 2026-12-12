@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { EventEmitter } from 'node:events';
 import { testPrefix, testUrls, waitFor } from '@dop/testing';
 import type { ConfirmChannel, GetMessage } from 'amqplib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -39,6 +40,37 @@ async function drain(queue: string): Promise<GetMessage[]> {
     out.push(m);
   }
 }
+
+/** The connection under a Rabbit, to simulate the broker or network dropping it. */
+const connectionOf = (r: Rabbit) =>
+  (r.channel as unknown as { connection: EventEmitter & { close(): Promise<void> } }).connection;
+
+describe('connectRabbit', () => {
+  it('reports a connection that closes without being asked, exactly once', async () => {
+    const lost: Error[] = [];
+    const r = await connectRabbit(testUrls.rabbit, { onLost: (e) => lost.push(e) });
+    await connectionOf(r).close();
+    await waitFor(async () => lost.length > 0);
+    expect(lost).toHaveLength(1);
+    expect(lost[0]).toBeInstanceOf(Error);
+  });
+
+  it('turns a connection error into a report instead of an unhandled error', async () => {
+    const lost: Error[] = [];
+    const r = await connectRabbit(testUrls.rabbit, { onLost: (e) => lost.push(e) });
+    connectionOf(r).emit('error', new Error('socket reset'));
+    expect(lost.map((e) => e.message)).toEqual(['socket reset']);
+    await r.close();
+    expect(lost).toHaveLength(1);
+  });
+
+  it('does not report its own close()', async () => {
+    const lost: Error[] = [];
+    const r = await connectRabbit(testUrls.rabbit, { onLost: (e) => lost.push(e) });
+    await r.close();
+    expect(lost).toEqual([]);
+  });
+});
 
 describe('retry delays', () => {
   it('defaults to 2s, 10s, 30s and reads a comma-separated override', () => {
@@ -194,6 +226,27 @@ describe('consumeQueue', () => {
     expect(errors).toHaveLength(1);
     for (const tier of [1, 2, 3]) expect((await rabbit.channel.checkQueue(retryQueueName(work, tier))).messageCount).toBe(0);
     expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('tells the caller when the broker cancels the consumer, for example because the queue was deleted', async () => {
+    const other = systemTopology({ prefix: testPrefix(), retryDelaysMs: DELAYS });
+    const queue = other.queues.inventoryCommands;
+    await declareTopology(rabbit.channel, other.spec);
+    let cancelled = 0;
+    await consumeQueue({
+      channel: rabbit.channel,
+      queue,
+      service: 'svc',
+      retryDelaysMs: DELAYS,
+      handler: async () => undefined,
+      onCancel: () => void cancelled++,
+    });
+    const admin = await connectRabbit(testUrls.rabbit);
+    await admin.channel.deleteQueue(queue);
+    await admin.close();
+    await waitFor(async () => cancelled > 0);
+    expect(cancelled).toBe(1);
+    await deleteTopology(rabbit.channel, other.spec);
   });
 
   it('treats an unparseable body as a failure that ends in the DLQ', async () => {

@@ -10,6 +10,8 @@ export interface InventoryOptions {
   topology: SystemTopology;
   relayPollMs?: number;
   onError?: (err: unknown) => void;
+  /** The broker connection or the commands consumer is gone: the service cannot work until restarted. */
+  onLost?: (err: Error) => void;
 }
 
 export interface RunningInventory {
@@ -17,7 +19,7 @@ export interface RunningInventory {
 }
 
 /** Wire the service: declare the topology, consume reserve commands, relay replies. */
-export async function startInventory({ pool, rabbit, topology, relayPollMs = 200, onError }: InventoryOptions): Promise<RunningInventory> {
+export async function startInventory({ pool, rabbit, topology, relayPollMs = 200, onError, onLost }: InventoryOptions): Promise<RunningInventory> {
   await declareTopology(rabbit.channel, topology.spec);
 
   // Exactly one relay per service: a second instance would break per-stream ordering.
@@ -34,6 +36,7 @@ export async function startInventory({ pool, rabbit, topology, relayPollMs = 200
     queue: topology.queues.inventoryCommands,
     service: 'inventory-service',
     retryDelaysMs: topology.spec.retryDelaysMs,
+    onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.inventoryCommands}`)),
     handler: async (raw) => {
       const command = reserveStockSchema.parse(raw);
       await processOnce(pool, 'inventory-service', command.messageId, (client) => reserveStock(client, command));

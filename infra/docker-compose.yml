@@ -47,6 +47,7 @@ services:
 
   order-service:
     profiles: ["apps"]
+    restart: on-failure
     build:
       context: ..
       dockerfile: apps/order-service/Dockerfile
@@ -70,6 +71,7 @@ services:
 
   projector-service:
     profiles: ["apps"]
+    restart: on-failure
     build:
       context: ..
       dockerfile: apps/projector-service/Dockerfile
@@ -90,6 +92,7 @@ services:
 
   inventory-service:
     profiles: ["apps"]
+    restart: on-failure
     build:
       context: ..
       dockerfile: apps/inventory-service/Dockerfile

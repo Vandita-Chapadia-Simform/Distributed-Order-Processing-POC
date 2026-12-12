@@ -16,15 +16,22 @@ const config = loadConfig(
   }),
 );
 
+/** Without RabbitMQ this service can neither consume nor publish: exit so the orchestrator restarts it. */
+const exitOnLostBroker = (err: Error) => {
+  console.error('lost RabbitMQ, exiting:', err);
+  process.exit(1);
+};
+
 const pool = createPool(config.DATABASE_URL);
 const applied = await migrate(pool, inventoryMigrations());
 if (applied.length > 0) console.log(`inventory-service applied migrations: ${applied.join(', ')}`);
 
 const inventory = await startInventory({
   pool,
-  rabbit: await connectRabbit(config.AMQP_URL),
+  rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
   topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
   onError: (err) => console.error('outbox relay error:', err),
+  onLost: exitOnLostBroker,
 });
 
 const app = buildApp({ serviceName: 'inventory-service' });

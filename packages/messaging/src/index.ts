@@ -97,13 +97,38 @@ export interface Rabbit {
   close(): Promise<void>;
 }
 
+export interface ConnectOptions {
+  /**
+   * Called once if the connection or channel is lost without a call to close(). Without it a
+   * dropped connection would leave a service that looks alive but no longer consumes or publishes.
+   */
+  onLost?: (err: Error) => void;
+}
+
+const asError = (value: unknown, fallback: string) => (value instanceof Error ? value : new Error(fallback));
+
 /** Connect and open a confirm channel (publishes resolve once the broker has the message). */
-export async function connectRabbit(url: string): Promise<Rabbit> {
+export async function connectRabbit(url: string, { onLost }: ConnectOptions = {}): Promise<Rabbit> {
   const connection = await amqp.connect(url);
   const channel = await connection.createConfirmChannel();
+
+  let closing = false;
+  let reported = false;
+  const lost = (err: Error) => {
+    if (closing || reported) return;
+    reported = true;
+    onLost?.(err);
+  };
+  // An 'error' event with no listener is thrown and kills the process.
+  connection.on('error', (err: unknown) => lost(asError(err, 'RabbitMQ connection error')));
+  connection.on('close', (err?: unknown) => lost(asError(err, 'RabbitMQ connection closed')));
+  channel.on('error', (err: unknown) => lost(asError(err, 'RabbitMQ channel error')));
+  channel.on('close', () => lost(new Error('RabbitMQ channel closed')));
+
   return {
     channel,
     async close() {
+      closing = true;
       await channel.close().catch(() => undefined);
       await connection.close().catch(() => undefined);
     },
@@ -153,6 +178,8 @@ export interface ConsumeQueueOptions {
   /** Pause before a message the channel could not settle is handed back to the broker. */
   redeliveryDelayMs?: number;
   onError?: (err: unknown) => void;
+  /** The broker cancelled this consumer (for example the queue was deleted): nothing will be delivered any more. */
+  onCancel?: () => void;
 }
 
 export interface RunningConsumer {
@@ -165,7 +192,7 @@ export interface RunningConsumer {
  * a message is acknowledged only after its retry or dead-letter copy is safely published.
  */
 export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningConsumer> {
-  const { channel: ch, queue, service, retryDelaysMs, handler, prefetch = 1, redeliveryDelayMs = 1000, onError } = opts;
+  const { channel: ch, queue, service, retryDelaysMs, handler, prefetch = 1, redeliveryDelayMs = 1000, onError, onCancel } = opts;
   await ch.prefetch(prefetch);
 
   async function reroute(msg: ConsumeMessage, attempt: number, err: unknown) {
@@ -221,7 +248,10 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
   const { consumerTag } = await ch.consume(
     queue,
     (msg) => {
-      if (!msg) return;
+      if (!msg) {
+        onCancel?.();
+        return;
+      }
       const done = settle(msg).finally(() => inFlight.delete(done));
       inFlight.add(done);
     },

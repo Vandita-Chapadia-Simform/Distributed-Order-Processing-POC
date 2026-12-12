@@ -23,6 +23,12 @@ const config = loadConfig(
   }),
 );
 
+/** Without RabbitMQ this service can neither consume nor publish: exit so the orchestrator restarts it. */
+const exitOnLostBroker = (err: Error) => {
+  console.error('lost RabbitMQ, exiting:', err);
+  process.exit(1);
+};
+
 const pool = createPool(config.DATABASE_URL);
 const redis = new Redis(config.REDIS_URL);
 
@@ -31,12 +37,13 @@ if (applied.length > 0) console.log(`order-service applied migrations: ${applied
 
 const runtime = await startOrderRuntime({
   pool,
-  rabbit: await connectRabbit(config.AMQP_URL),
+  rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
   topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
   streamPublisher: (row) =>
     publishEvent(redis, ORDER_EVENTS_STREAM, row.message as Parameters<typeof publishEvent>[2]).then(() => undefined),
   relayPollMs: config.OUTBOX_POLL_MS,
   onError: (err) => console.error('order runtime error:', err),
+  onLost: exitOnLostBroker,
 });
 
 const app = buildApp({ serviceName: 'order-service', placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }) });

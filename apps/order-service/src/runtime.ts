@@ -14,6 +14,8 @@ export interface OrderRuntimeOptions {
   catalogue?: Catalogue;
   relayPollMs?: number;
   onError?: (err: unknown) => void;
+  /** The broker consumer is gone: the service cannot work until restarted. */
+  onLost?: (err: Error) => void;
 }
 
 export interface RunningOrderRuntime {
@@ -29,6 +31,7 @@ export async function startOrderRuntime({
   catalogue = seedCatalogue,
   relayPollMs = 200,
   onError,
+  onLost,
 }: OrderRuntimeOptions): Promise<RunningOrderRuntime> {
   await declareTopology(rabbit.channel, topology.spec);
 
@@ -47,6 +50,7 @@ export async function startOrderRuntime({
     queue: topology.queues.orderReplies,
     service: 'order-service',
     retryDelaysMs: topology.spec.retryDelaysMs,
+    onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.orderReplies}`)),
     handler: handleReply,
   });
 
