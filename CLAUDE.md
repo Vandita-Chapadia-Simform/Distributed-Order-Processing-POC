@@ -1,3 +1,28 @@
+# Distributed Order Processing POC
+
+Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v4, plain `pg`) showing RabbitMQ, BullMQ, CQRS, Redis Streams and Event Sourcing, each for its own job. Run and layout: `README.md`; design: `docs/design/design.md`; vocabulary: `CONTEXT.md` (use its terms: Dead letter, Replay, Operator, Order history; avoid "poison", "admin", and "audit log" for an Order's history).
+
+## Commands
+
+- `pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test`: all four must exit 0.
+- `pnpm test:unit` skips integration tests. Integration tests need `pnpm infra:up` (Postgres 5433, Redis, RabbitMQ, Mailpit); the agent cannot use Docker, so the user starts it.
+- `pnpm up` builds and starts every service (Compose profile `apps`); ports 3001 order, 3002 projector, 3003 inventory, 3004 payment, 3005 notification, 3006 ops-api.
+- `./api-tests/order-flow.sh`, `./api-tests/ops-flow.sh`: end-to-end checks through `scripts/api.sh`.
+
+## Architecture rules
+
+- `apps/*` are services, `packages/*` shared code. Apps never import each other and packages never import apps (`pnpm boundaries`). Each service owns its database and role; no cross-service reads.
+- Transports: RabbitMQ for commands and replies (retry tiers `<queue>.retry.1..3`, then `<queue>.dlq`), Redis Streams for domain events (`orders.events`), BullMQ for in-service jobs (`payment-deadline`, `send-email`). The outbox publishes atomically with the event store write; consumers are idempotent through an inbox.
+- Request, response and event shapes are Zod schemas in `packages/contracts`. Every HTTP route must also be described in `packages/docs/src/catalogue.ts`; each app's `docs.test.ts` fails otherwise. `registerDocs` goes first in `buildApp`.
+- Unreadable messages throw `NonRetryableError` (RabbitMQ) or `UnrecoverableError` (BullMQ) and go straight to the DLQ; use `parseMessage` for incoming messages.
+- ops-api has no database: an Operator's replays and discards are recorded in the Redis Stream `ops.audit`, with the operator from `X-Operator-Id`.
+
+## Working here
+
+- Integration tests use the real Compose infrastructure, one Postgres schema, Redis stream and prefixed RabbitMQ names per test file (`@dop/testing`). Write tests first at the existing seams.
+- Commit messages and PR bodies end with the attribution lines the session gives. PRs close their issue (`Closes #n`); open them with the `create-pr` skill. Never merge PRs.
+- `.claude/settings.json` hooks block destructive git commands and lint edited `.ts` files; do not work around them.
+
 ## Agent skills
 
 ### Issue tracker
