@@ -29,7 +29,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 ### inventory-service
 - **Responsibility:** stock levels and reservations.
 - **Owned data:** `inventory` DB: `stock(sku, on_hand, reserved)`, `reservations(order_id, status, lines)`, `inbox`, `outbox`. Seed includes one SKU with `on_hand = 0` and one with a low count.
-- **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`).
+- **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`; the committed case arrives with cancellation, #8, and until then fails to the DLQ).
 - **Replies out:** `inventory.reserved`, `inventory.out-of-stock`, `inventory.committed`, `inventory.released`.
 
 ### payment-service
@@ -305,6 +305,8 @@ sequenceDiagram
 ```
 
 A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
+
+A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (slice #10).
 
 ## 5. Event catalogue
 

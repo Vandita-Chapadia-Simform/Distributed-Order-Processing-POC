@@ -15,7 +15,17 @@ export interface CommitStockCommand {
   type: 'CommitStock';
   reservationId: string;
 }
-export type OrderSagaCommand = ReserveStockCommand | ChargePaymentCommand | CommitStockCommand;
+export interface ReleaseStockCommand {
+  type: 'ReleaseStock';
+  reservationId: string;
+}
+export type OrderSagaCommand = ReserveStockCommand | ChargePaymentCommand | CommitStockCommand | ReleaseStockCommand;
+
+/** The reservation an order holds; every state that acts on it has one. */
+function reservationOf(state: OrderState): string {
+  if (!state.reservationId) throw new Error(`Order ${state.orderId} is ${state.status} without a reservation`);
+  return state.reservationId;
+}
 
 /** The one Command an order in this state waits on, with its data; null when it waits on nothing. */
 function commandFor(state: OrderState | null): OrderSagaCommand | null {
@@ -25,8 +35,9 @@ function commandFor(state: OrderState | null): OrderSagaCommand | null {
     case 'StockReserved':
       return { type: 'ChargePayment', amount: state.totalCents, simulate: state.simulate };
     case 'Paid':
-      if (!state.reservationId) throw new Error(`Order ${state.orderId} is Paid without a reservation`);
-      return { type: 'CommitStock', reservationId: state.reservationId };
+      return { type: 'CommitStock', reservationId: reservationOf(state) };
+    case 'ReleasingStock':
+      return { type: 'ReleaseStock', reservationId: reservationOf(state) };
     default:
       return null;
   }

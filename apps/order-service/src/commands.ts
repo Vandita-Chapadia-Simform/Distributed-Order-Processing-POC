@@ -21,6 +21,8 @@ function route(command: OrderSagaCommand): { routingKey: string; payload: unknow
       return { routingKey: paymentRoutingKeys.chargePayment, payload: { amount: command.amount, simulate: command.simulate } };
     case 'CommitStock':
       return { routingKey: routingKeys.commitStock, payload: { reservationId: command.reservationId } };
+    case 'ReleaseStock':
+      return { routingKey: routingKeys.releaseStock, payload: { reservationId: command.reservationId } };
     default: {
       const unhandled: never = command;
       throw new Error(`Unhandled saga command: ${JSON.stringify(unhandled)}`);

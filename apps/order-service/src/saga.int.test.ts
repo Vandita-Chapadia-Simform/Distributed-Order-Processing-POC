@@ -4,9 +4,11 @@ import {
   orderConfirmedEventSchema,
   orderRejectedEventSchema,
   paymentRoutingKeys,
+  paymentFailedEventSchema,
   paymentSucceededEventSchema,
   routingKeys,
   stockCommittedEventSchema,
+  stockReleasedEventSchema,
   stockReservedEventSchema,
   type MessageEnvelope,
   type SimulationMode,
@@ -110,6 +112,7 @@ const replyKeys: Record<string, string> = {
   StockReserved: routingKeys.stockReserved,
   OutOfStock: routingKeys.outOfStock,
   StockCommitted: routingKeys.stockCommitted,
+  StockReleased: routingKeys.stockReleased,
   PaymentSucceeded: paymentRoutingKeys.paymentSucceeded,
   PaymentDeclined: paymentRoutingKeys.paymentDeclined,
 };
@@ -123,7 +126,10 @@ const outOfStock = (orderId: string, messageId?: string) =>
   reply('OutOfStock', orderId, { missingLines: [{ sku: 'SKU-WIDGET', requested: 2, available: 0 }] }, 'inventory-service', messageId);
 const paid = (orderId: string, amount = 1, messageId?: string) =>
   reply('PaymentSucceeded', orderId, { paymentId: PAYMENT, amount }, 'payment-service', messageId);
-const declined = (orderId: string) => reply('PaymentDeclined', orderId, { reason: 'card_declined' }, 'payment-service');
+const declined = (orderId: string, messageId?: string) =>
+  reply('PaymentDeclined', orderId, { reason: 'card_declined' }, 'payment-service', messageId);
+const released = (orderId: string, messageId?: string) =>
+  reply('StockReleased', orderId, { reservationId: RESERVATION }, 'inventory-service', messageId);
 const committed = (orderId: string, messageId?: string) =>
   reply('StockCommitted', orderId, { reservationId: RESERVATION }, 'inventory-service', messageId);
 
@@ -261,13 +267,96 @@ describe('stock committed reply', () => {
 });
 
 describe('payment declined reply', () => {
-  it('leaves the order as it is for now: compensation is a later slice', async () => {
+  it('records PaymentFailed with the reason, then releases the reservation and waits in ReleasingStock', async () => {
+    const orderId = await orderAt('reserved');
+    const r = declined(orderId);
+    await sendReply(r);
+    await reaches(orderId, 'PaymentFailed');
+    const [, , release] = await commandsFor(orderId, 3);
+
+    const events = await readStream(db.pool, orderId);
+    const failed = paymentFailedEventSchema.parse(events[2]);
+    expect(failed).toMatchObject({ version: 3, causationId: r.messageId, actor: { kind: 'system', id: 'payment-service' } });
+    expect(failed.payload).toEqual({ reason: 'card_declined' });
+    expect(release).toMatchObject({
+      type: 'ReleaseStock',
+      key: routingKeys.releaseStock,
+      causationId: r.messageId,
+      actor: { kind: 'system', id: 'order-service' },
+      payload: { reservationId: RESERVATION },
+    });
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']); // still releasing
+  });
+
+  it('keeps waiting for the release: a late payment reply or a second decline changes nothing', async () => {
     const orderId = await orderAt('reserved');
     await sendReply(declined(orderId));
+    await reaches(orderId, 'PaymentFailed');
+    await sendReply(paid(orderId));
+    await sendReply(declined(orderId));
     await settled();
-    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
-    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment']);
-    expect((await rabbit.channel.checkQueue(deadLetterQueueName(topo.queues.orderReplies))).messageCount).toBe(0);
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+  });
+});
+
+describe('stock released reply', () => {
+  it('records StockReleased with the reservation and ends the order, sending nothing more', async () => {
+    const orderId = await orderAt('reserved');
+    await sendReply(declined(orderId));
+    await reaches(orderId, 'PaymentFailed');
+    const r = released(orderId);
+    await sendReply(r);
+    await reaches(orderId, 'StockReleased');
+    await settled();
+
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => [e.version, e.type])).toEqual([
+      [1, 'OrderPlaced'],
+      [2, 'StockReserved'],
+      [3, 'PaymentFailed'],
+      [4, 'StockReleased'],
+    ]);
+    expect(stockReleasedEventSchema.parse(events[3])).toMatchObject({
+      causationId: r.messageId,
+      actor: { kind: 'system', id: 'inventory-service' },
+      payload: { reservationId: RESERVATION },
+    });
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ChargePayment', 'ReleaseStock']);
+
+    const inStream = await waitFor(async () => {
+      const entries = await rd.redis.xrange(rd.stream, '-', '+');
+      return entries.filter(([, f]) => f[f.indexOf('streamId') + 1] === orderId && f[f.indexOf('type') + 1] === 'StockReleased').length === 1;
+    });
+    expect(inStream).toBe(true);
+  });
+
+  it('stays in ReleasingStock when no released reply ever arrives, which is what a dead-lettered release looks like to the saga (the dead-lettering itself is covered in inventory-service)', async () => {
+    const orderId = await orderAt('reserved');
+    await sendReply(declined(orderId));
+    await reaches(orderId, 'PaymentFailed');
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved', 'PaymentFailed']);
+    expect(typesSent(orderId).filter((t) => t === 'ReleaseStock')).toHaveLength(1); // no automatic second attempt
+  });
+
+  it('has no second effect when the released reply arrives twice, or before any decline', async () => {
+    const early = await orderAt('reserved');
+    await sendReply(released(early)); // before the decline: nothing to release yet
+    await settled();
+    expect(await history(early)).toEqual(['OrderPlaced', 'StockReserved']);
+
+    const orderId = await orderAt('reserved');
+    await sendReply(declined(orderId));
+    await reaches(orderId, 'PaymentFailed');
+    const r = released(orderId);
+    await sendReply(r);
+    await sendReply(r);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'StockReleased');
+    await settled();
+    expect((await history(orderId)).filter((t) => t === 'StockReleased')).toHaveLength(1);
   });
 });
 

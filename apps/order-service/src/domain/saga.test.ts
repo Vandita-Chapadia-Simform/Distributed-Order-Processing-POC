@@ -17,6 +17,8 @@ const reserved: OrderCommand = { type: 'RecordStockReserved', reservationId: RES
 const outOfStock: OrderCommand = { type: 'RecordOutOfStock', missingLines: [{ sku: 'SKU-WIDGET', requested: 2, available: 0 }] };
 const paid: OrderCommand = { type: 'RecordPaymentSucceeded', paymentId: PAYMENT, amount: 1 };
 const committed: OrderCommand = { type: 'RecordStockCommitted', reservationId: RESERVATION };
+const declined: OrderCommand = { type: 'RecordPaymentDeclined', reason: 'card_declined' };
+const released: OrderCommand = { type: 'RecordStockReleased', reservationId: RESERVATION };
 
 const placed = decide(null, place, seedCatalogue);
 const total = (placed[0] as { payload: { totalCents: number } }).payload.totalCents;
@@ -41,6 +43,8 @@ describe('saga: what is outstanding for an order', () => {
     expect(waiting(reserved)).toBe('ChargePayment');
     expect(waiting(reserved, paid)).toBe('CommitStock');
     expect(waiting(reserved, paid, committed)).toBeNull();
+    expect(waiting(reserved, declined)).toBe('ReleaseStock');
+    expect(waiting(reserved, declined, released)).toBeNull();
     expect(waiting(outOfStock)).toBeNull();
     expect(outstandingCommand(null)).toBeNull();
   });
@@ -59,13 +63,21 @@ describe('saga: next command', () => {
     expect(run(place, reserved, paid).sent[2]).toEqual([{ type: 'CommitStock', reservationId: RESERVATION }]);
   });
 
+  it('sends ReleaseStock for the reservation once the payment is declined', () => {
+    expect(run(place, reserved, declined).sent[2]).toEqual([{ type: 'ReleaseStock', reservationId: RESERVATION }]);
+  });
+
+  it('sends nothing once the stock is released and the order has failed', () => {
+    expect(run(place, reserved, declined, released).sent[3]).toEqual([]);
+  });
+
   it('sends nothing when the order is confirmed or rejected', () => {
     expect(run(place, reserved, paid, committed).sent[3]).toEqual([]);
     expect(run(place, outOfStock).sent[1]).toEqual([]);
   });
 
   it('sends nothing for duplicate or late replies, which record no events', () => {
-    const { sent } = run(place, reserved, reserved, paid, paid, outOfStock, committed, committed);
+    const { sent } = run(place, reserved, reserved, paid, paid, outOfStock, committed, committed, declined);
     expect(sent.map((s) => s.map((c) => c.type))).toEqual([
       ['ReserveStock'],
       ['ChargePayment'],
@@ -75,6 +87,7 @@ describe('saga: next command', () => {
       [], // late out-of-stock
       [],
       [], // duplicate committed
+      [], // a decline after the order is paid
     ]);
   });
 

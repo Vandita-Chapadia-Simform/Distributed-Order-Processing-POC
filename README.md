@@ -26,7 +26,7 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 | Redis (AOF on) | localhost:6379 |
 | Mailpit | SMTP localhost:1025, UI localhost:8025 |
 
-Order requests choose how the mock payment provider behaves with `simulate`: `success`, `decline`, or `flaky` (fails transiently `FLAKY_FAILURES` times, default 2, then succeeds through the retry tiers). A `decline` order stays `StockReserved` with its stock held until the payment-failure slice (#6) compensates it; `timeout` and `hang` arrive with a later slice. The flaky order confirms after the first two retry tiers, about 12 seconds at the default delays. `FLAKY_FAILURES` may not exceed the number of tiers. Inventory seeds `SKU-WIDGET` (100), `SKU-GADGET` (50), `SKU-RARE` (3) and `SKU-SOLDOUT` (0).
+Order requests choose how the mock payment provider behaves with `simulate`: `success`, `decline`, or `flaky` (fails transiently `FLAKY_FAILURES` times, default 2, then succeeds through the retry tiers). A `decline` order releases its stock and ends as `PaymentFailed` (it shows `ReleasingStock` until the release is confirmed); `timeout` and `hang` arrive with a later slice. The flaky order confirms after the first two retry tiers, about 12 seconds at the default delays. `FLAKY_FAILURES` may not exceed the number of tiers. Inventory seeds `SKU-WIDGET` (100), `SKU-GADGET` (50), `SKU-RARE` (3) and `SKU-SOLDOUT` (0).
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 

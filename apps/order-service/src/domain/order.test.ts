@@ -153,3 +153,31 @@ describe('Order aggregate: payment and confirmation', () => {
     expect(decide(fold(ORDER_ID, historyAfter(...commands)), command, seedCatalogue)).toEqual([]);
   });
 });
+
+const declined: OrderCommand = { type: 'RecordPaymentDeclined', reason: 'card_declined' };
+const released: OrderCommand = { type: 'RecordStockReleased', reservationId: RESERVATION };
+
+describe('Order aggregate: payment failure and compensation', () => {
+  it('records PaymentFailed with the reason and waits in ReleasingStock', () => {
+    const events = decide(fold(ORDER_ID, historyAfter(reserved)), declined, seedCatalogue);
+    expect(events).toEqual([{ type: 'PaymentFailed', payload: { reason: 'card_declined' } }]);
+    expect(fold(ORDER_ID, historyAfter(reserved, declined))).toMatchObject({ status: 'ReleasingStock', version: 3 });
+  });
+
+  it('ends in PaymentFailed once the release is confirmed, recording the release', () => {
+    const state = fold(ORDER_ID, historyAfter(reserved, declined));
+    expect(decide(state, released, seedCatalogue)).toEqual([{ type: 'StockReleased', payload: { reservationId: RESERVATION } }]);
+    expect(fold(ORDER_ID, historyAfter(reserved, declined, released))).toMatchObject({ status: 'PaymentFailed', version: 4 });
+  });
+
+  it.each([
+    ['a decline before the stock is reserved', [], declined],
+    ['a duplicate decline', [reserved, declined], declined],
+    ['a decline after the payment succeeded', [reserved, paid], declined],
+    ['a release before any decline', [reserved], released],
+    ['a duplicate release reply', [reserved, declined, released], released],
+    ['a payment success arriving while the stock is being released', [reserved, declined], paid],
+  ] as const)('records nothing for %s', (_name, commands, command) => {
+    expect(decide(fold(ORDER_ID, historyAfter(...commands)), command, seedCatalogue)).toEqual([]);
+  });
+});
