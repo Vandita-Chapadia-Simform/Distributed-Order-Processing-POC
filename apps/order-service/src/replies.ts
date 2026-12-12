@@ -4,11 +4,26 @@ import { processOnce } from '@dop/messaging';
 import { z } from 'zod';
 import { enqueueSagaCommands } from './commands';
 import type { Catalogue } from './domain/catalogue';
-import { decide, fold, type OrderCommand, type OrderEvent } from './domain/order';
+import { decide, DomainError, fold, type OrderCommand, type OrderEvent } from './domain/order';
 import { nextCommands } from './domain/saga';
 import { appendEvents, readStream } from './eventstore';
 
 const replySchema = z.discriminatedUnion('type', [stockReservedReplySchema, outOfStockReplySchema]);
+type Reply = z.infer<typeof replySchema>;
+
+/** What a reply means to the Order. A reply type added to replySchema fails to compile until it is handled here. */
+function toCommand(reply: Reply): OrderCommand {
+  switch (reply.type) {
+    case 'StockReserved':
+      return { type: 'RecordStockReserved', reservationId: reply.payload.reservationId };
+    case 'OutOfStock':
+      return { type: 'RecordOutOfStock', missingLines: reply.payload.missingLines };
+    default: {
+      const unhandled: never = reply;
+      throw new Error(`Unhandled reply: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
 
 export interface ReplyHandlerDeps {
   pool: Pool;
@@ -26,18 +41,14 @@ export function createReplyHandler({ pool, catalogue }: ReplyHandlerDeps) {
     await processOnce(pool, 'order-service', reply.messageId, async (client) => {
       const history = await readStream(client, reply.orderId);
       const state = fold(reply.orderId, history.map((e) => ({ type: e.type, payload: e.payload }) as OrderEvent));
+      if (!state) throw new DomainError('order_not_found', `No such order ${reply.orderId}`);
 
-      const command: OrderCommand =
-        reply.type === 'StockReserved'
-          ? { type: 'RecordStockReserved', reservationId: reply.payload.reservationId }
-          : { type: 'RecordOutOfStock', missingLines: reply.payload.missingLines };
-
-      const events = decide(state, command, catalogue);
+      const events = decide(state, toCommand(reply), catalogue);
       if (events.length === 0) return; // duplicate or late reply: nothing to record
 
       await appendEvents(client, {
         streamId: reply.orderId,
-        expectedVersion: state!.version,
+        expectedVersion: state.version,
         events,
         actor: reply.actor,
         correlationId: reply.correlationId,
