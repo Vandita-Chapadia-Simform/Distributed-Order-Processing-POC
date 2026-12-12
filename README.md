@@ -1,0 +1,32 @@
+# Distributed Order Processing POC
+
+Asynchronous order processing across small services, demonstrating RabbitMQ, BullMQ, CQRS, Redis Streams and Event Sourcing. Design: `docs/design/design.md`; vocabulary: `CONTEXT.md`; decisions: `docs/adr/`.
+
+## Run
+
+Requires Node 22, pnpm and Docker.
+
+```bash
+pnpm install
+pnpm up           # infra + services (Compose profile "apps"); waits until healthy
+curl localhost:3001/health
+pnpm infra:down   # stop everything
+```
+
+Inner loop: `pnpm infra:up` for infrastructure only, then `pnpm dev` (order-service with auto-reload on port 3001).
+
+| Infra | Address |
+|---|---|
+| Postgres | localhost:5433 (a database and role per service, see `infra/postgres/init.sql`) |
+| RabbitMQ | localhost:5672, management UI localhost:15672 (guest/guest) |
+| Redis (AOF on) | localhost:6379 |
+| Mailpit | SMTP localhost:1025, UI localhost:8025 |
+
+## Checks
+
+```bash
+pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
+./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)
+```
+
+`pnpm boundaries` fails if one app imports another; share code through `packages/*`.
