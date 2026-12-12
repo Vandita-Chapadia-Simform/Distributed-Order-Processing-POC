@@ -197,6 +197,44 @@ export function rabbitPublisher(ch: ConfirmChannel, exchange: string): Publisher
 
 // --------------------------------------------------------------- consuming
 
+/**
+ * A failure that trying again cannot fix: a message nobody can process. The consumer sends it straight
+ * to the DLQ instead of through the retry tiers, so a bad message never waits out the delays.
+ */
+export class NonRetryableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'NonRetryableError';
+  }
+}
+
+/** The schema versions a consumer can read. */
+export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [EVENT_SCHEMA_VERSION];
+
+/** What parseMessage needs from a Zod schema, without depending on Zod. */
+export interface MessageSchema<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } };
+}
+
+/**
+ * Read a Command or Reply off the queue. A message that cannot be read, because its schema version is not
+ * supported, its type is unknown, or its shape is wrong, throws NonRetryableError: waiting will not mend it.
+ */
+export function parseMessage<T>(schema: MessageSchema<T>, raw: unknown): T {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new NonRetryableError('invalid message: not an object');
+  const { schemaVersion, type } = raw as { schemaVersion?: unknown; type?: unknown };
+  if (typeof schemaVersion === 'number' && !SUPPORTED_SCHEMA_VERSIONS.includes(schemaVersion)) {
+    throw new NonRetryableError(`unsupported schemaVersion ${schemaVersion}`);
+  }
+  const result = schema.safeParse(raw);
+  if (result.success) return result.data;
+  const issues = result.error.issues;
+  if (typeof type === 'string' && issues.some((i) => i.path.length === 1 && i.path[0] === 'type')) {
+    throw new NonRetryableError(`unknown message type "${type}"`);
+  }
+  throw new NonRetryableError(`invalid message: ${issues.map((i) => `${i.path.join('.') || '(root)'} ${i.message}`).join('; ')}`);
+}
+
 export interface DeliveryInfo {
   /** Failures so far: 0 on the first delivery. */
   attempt: number;
@@ -234,7 +272,7 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
     const failures = attempt + 1;
     const headers = { ...msg.properties.headers, 'x-attempt': failures };
     const base = { persistent: true, contentType: 'application/json', messageId: msg.properties.messageId, headers };
-    if (failures <= retryDelaysMs.length) {
+    if (failures <= retryDelaysMs.length && !(err instanceof NonRetryableError)) {
       await publishConfirmed(ch, '', retryQueueName(queue, failures), msg.content, base);
     } else {
       await publishConfirmed(ch, '', deadLetterQueueName(queue), msg.content, {
@@ -250,6 +288,15 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
     }
   }
 
+  /** A body that is not JSON can never be read, so it is not retried. */
+  function parseBody(msg: ConsumeMessage): unknown {
+    try {
+      return JSON.parse(msg.content.toString());
+    } catch (err) {
+      throw new NonRetryableError(`unreadable message body: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  }
+
   /**
    * Settle one delivery. The handler's outcome decides the route; acking is separate, so an
    * ack that fails after a successful handler never turns into a retry copy: the broker
@@ -259,7 +306,7 @@ export async function consumeQueue(opts: ConsumeQueueOptions): Promise<RunningCo
     const attempt = Number(msg.properties.headers?.['x-attempt'] ?? 0);
     let failure: { err: unknown } | undefined;
     try {
-      await handler(JSON.parse(msg.content.toString()), { attempt });
+      await handler(parseBody(msg), { attempt });
     } catch (err) {
       failure = { err };
     }

@@ -20,6 +20,7 @@ import {
 import {
   connectRabbit,
   deadLetterQueueName,
+  retryQueueName,
   declareTopology,
   deleteTopology,
   publishMessage,
@@ -944,5 +945,39 @@ describe('failures', () => {
       }
     }, 5000, 20);
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'order-service', 'x-attempt': 4 });
+  });
+});
+
+describe('replies it cannot read', () => {
+  const unreadable: [string, (r: MessageEnvelope) => object, string | RegExp][] = [
+    ['a payload of the wrong shape', (r) => ({ ...r, payload: { reservationId: 'not-a-uuid' } }), /^invalid message: payload\.reservationId/],
+    ['a type no reply has', (r) => ({ ...r, type: 'StockTeleported' }), 'unknown message type "StockTeleported"'],
+    ['a schema version it cannot read', (r) => ({ ...r, schemaVersion: 2 }), 'unsupported schemaVersion 2'],
+  ];
+
+  it.each(unreadable)('sends %s straight to the DLQ, untried, and leaves the order alone', async (_name, make, reason) => {
+    const orderId = await orderAt('reserved');
+    const r = reserved(orderId);
+    const bad = make(r) as MessageEnvelope;
+    await publishMessage(rabbit.channel, topo.exchanges.replies, replyKeys.StockReserved!, bad);
+
+    const dlq = deadLetterQueueName(topo.queues.orderReplies);
+    const dead = await waitFor(async () => {
+      for (;;) {
+        const m = await rabbit.channel.get(dlq, { noAck: true });
+        if (!m) return undefined;
+        if (JSON.parse(m.content.toString()).messageId === r.messageId) return m;
+      }
+    }, 5000, 20);
+    expect(dead.properties.headers).toMatchObject({
+      'x-attempt': 1,
+      'x-failed-service': 'order-service',
+      'x-original-queue': topo.queues.orderReplies,
+    });
+    expect(String(dead.properties.headers!['x-failure-reason'])).toMatch(reason instanceof RegExp ? reason : new RegExp(`^${reason}$`));
+    expect(Date.parse(dead.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect(JSON.parse(dead.content.toString())).toEqual(bad);
+    for (let tier = 1; tier <= 3; tier++) expect((await rabbit.channel.checkQueue(retryQueueName(topo.queues.orderReplies, tier))).messageCount).toBe(0);
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'StockReserved']);
   });
 });

@@ -1,6 +1,6 @@
 import { commitStockSchema, releaseStockSchema, reserveStockSchema } from '@dop/contracts';
 import type { Pool, PoolClient } from '@dop/db';
-import { consumeQueue, declareTopology, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
+import { consumeQueue, declareTopology, parseMessage, processOnce, rabbitPublisher, type Rabbit, type SystemTopology } from '@dop/messaging';
 import { createRelay } from '@dop/outbox';
 import { z } from 'zod';
 import { commitStock } from './commit';
@@ -60,7 +60,7 @@ export async function startInventory({ pool, rabbit, topology, relayPollMs = 200
     retryDelaysMs: topology.spec.retryDelaysMs,
     onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.inventoryCommands}`)),
     handler: async (raw) => {
-      const command = commandSchema.parse(raw);
+      const command = parseMessage(commandSchema, raw);
       await processOnce(pool, 'inventory-service', command.messageId, (client) => handle(client, command));
     },
   });

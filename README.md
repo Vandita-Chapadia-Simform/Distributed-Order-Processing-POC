@@ -35,6 +35,8 @@ Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, 
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 
+A command or reply that fails is tried once, retried after each delay in `RETRY_DELAYS_MS`, then moved to `<queue>.dlq` with `x-failure-reason`, `x-failed-at`, `x-failed-service` and `x-attempt` headers. One that can never succeed (not JSON, wrong shape, unknown type, unsupported `schemaVersion`) goes to the DLQ at once, with `x-attempt` 1.
+
 Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECONDITION_FAILED`: RabbitMQ will not redeclare a queue with a different TTL. Delete the `*.retry.*` queues (management UI) or recreate the broker volume first.
 
 ## Checks

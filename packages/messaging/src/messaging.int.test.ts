@@ -7,6 +7,7 @@ import {
   connectRabbit,
   consumeQueue,
   DEFAULT_RETRY_DELAYS_MS,
+  NonRetryableError,
   declareTopology,
   deleteTopology,
   deadLetterQueueName,
@@ -265,11 +266,77 @@ describe('consumeQueue', () => {
     await deleteTopology(rabbit.channel, other.spec);
   });
 
-  it('treats an unparseable body as a failure that ends in the DLQ', async () => {
-    const consumer = await consumeQueue({ channel: rabbit.channel, queue: work, service: 'svc', retryDelaysMs: [10, 10, 10], handler: async () => undefined });
+  it('sends an unparseable body straight to the DLQ: the handler never sees it and no retry tier holds it', async () => {
+    let calls = 0;
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'svc',
+      retryDelaysMs: [10, 10, 10],
+      handler: async () => {
+        calls++;
+      },
+    });
     rabbit.channel.sendToQueue(work, Buffer.from('{not json'), { persistent: true });
     await waitFor(async () => (await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount === 1, 5000, 10);
     await consumer.stop();
-    await drain(deadLetterQueueName(work));
+
+    expect(calls).toBe(0);
+    for (let tier = 1; tier <= 3; tier++) expect((await rabbit.channel.checkQueue(retryQueueName(work, tier))).messageCount).toBe(0);
+    const [dead] = await drain(deadLetterQueueName(work));
+    expect(dead!.properties.headers).toMatchObject({ 'x-attempt': 1, 'x-failed-service': 'svc', 'x-original-queue': work });
+    expect(dead!.properties.headers!['x-failure-reason']).toMatch(/JSON/);
+  });
+
+  it('sends a message the handler calls non-retryable straight to the DLQ, once, with the reason and an attempt count', async () => {
+    const attempts: number[] = [];
+    const original = msg();
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'inventory-service',
+      retryDelaysMs: DELAYS,
+      handler: async (_m, info) => {
+        attempts.push(info.attempt);
+        throw new NonRetryableError('unknown message type "ShipStock"');
+      },
+    });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', original);
+    await waitFor(async () => (await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount === 1, 5000, 10);
+    await new Promise((r) => setTimeout(r, DELAYS[0]! * 3)); // longer than a retry tier: a retry copy would have arrived by now
+    await consumer.stop();
+
+    expect(attempts).toEqual([0]);
+    const [dead] = await drain(deadLetterQueueName(work));
+    expect(JSON.parse(dead!.content.toString())).toEqual(original);
+    expect(dead!.properties.headers).toMatchObject({
+      'x-attempt': 1,
+      'x-failure-reason': 'unknown message type "ShipStock"',
+      'x-failed-service': 'inventory-service',
+      'x-original-queue': work,
+    });
+    expect(Date.parse(dead!.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect((await rabbit.channel.checkQueue(work)).messageCount).toBe(0);
+  });
+
+  it('keeps the attempt count of a message that fails for good after some retries', async () => {
+    const attempts: number[] = [];
+    const consumer = await consumeQueue({
+      channel: rabbit.channel,
+      queue: work,
+      service: 'svc',
+      retryDelaysMs: DELAYS,
+      handler: async (_m, info) => {
+        attempts.push(info.attempt);
+        throw info.attempt < 2 ? new Error('transient') : new NonRetryableError('now it is poison');
+      },
+    });
+    await publishMessage(rabbit.channel, topo.exchanges.commands, 'inventory.reserve', msg());
+    await waitFor(async () => (await rabbit.channel.checkQueue(deadLetterQueueName(work))).messageCount === 1, 5000, 10);
+    await consumer.stop();
+
+    expect(attempts).toEqual([0, 1, 2]);
+    const [dead] = await drain(deadLetterQueueName(work));
+    expect(dead!.properties.headers).toMatchObject({ 'x-attempt': 3, 'x-failure-reason': 'now it is poison' });
   });
 });

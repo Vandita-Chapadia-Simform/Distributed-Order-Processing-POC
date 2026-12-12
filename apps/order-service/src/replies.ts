@@ -8,7 +8,7 @@ import {
   stockReservedReplySchema,
 } from '@dop/contracts';
 import type { Pool } from '@dop/db';
-import { processOnce } from '@dop/messaging';
+import { parseMessage, processOnce } from '@dop/messaging';
 import { z } from 'zod';
 import { enqueueSagaCommands } from './commands';
 import type { Catalogue } from './domain/catalogue';
@@ -63,7 +63,7 @@ export interface ReplyHandlerDeps {
  */
 export function createReplyHandler({ pool, catalogue }: ReplyHandlerDeps) {
   return async (raw: unknown): Promise<void> => {
-    const reply = replySchema.parse(raw);
+    const reply = parseMessage(replySchema, raw);
     await processOnce(pool, 'order-service', reply.messageId, async (client) => {
       const history = await readStream(client, reply.orderId);
       const state = fold(reply.orderId, history.map((e) => ({ type: e.type, payload: e.payload }) as OrderEvent));

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 ORDER_URL=${ORDER_URL:-http://localhost:3001}
 QUERY_URL=${QUERY_URL:-http://localhost:3002}
 MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
+RABBIT_API=${RABBIT_API:-http://localhost:15672/api}
 fail=0
 cmd() { BASE_URL=$1 ./scripts/api.sh "${@:2}" || fail=1; }
 
@@ -111,5 +112,22 @@ if [ -n "$soldout" ] && wait_status "$soldout" Rejected; then echo "PASS  out-of
 check_mail "$soldout" "could not be placed" "out-of-stock email was sent"
 cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -H "X-Customer-Id: flow-customer" -d '{"lines":[{"sku":"SKU-GADGET","qty":9}]}' --name "same key with a different request is rejected" --status 422 --jq '.error == "idempotency_key_reused"'
 cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unknown order is 404" --status 404
+
+# Poison message: a command that cannot be read goes straight to the DLQ, untried, with its failure context.
+poison_id="poison-$(date +%s%N)"
+poison_body=$(jq -cn --arg id "$poison_id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
+published=$(jq -cn --arg p "$poison_body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
+  | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/%2F/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
+if [ "$published" = true ]; then echo "PASS  poison command published to the commands exchange"; else echo "FAIL  poison command was not routed"; fail=1; fi
+dead=""
+for _ in $(seq 1 40); do
+  dead=$(curl -s -u guest:guest -X POST "$RABBIT_API/queues/%2F/inventory.commands.dlq/get" -H 'Content-Type: application/json' \
+    -d '{"count":100,"ackmode":"ack_requeue_true","encoding":"auto"}' | jq -c --arg id "$poison_id" '[.[] | select(.payload | contains($id))][0] // empty')
+  [ -n "$dead" ] && break
+  sleep 0.25
+done
+if [ -n "$dead" ] && jq -e '.properties.headers["x-attempt"] == 1 and .properties.headers["x-failed-service"] == "inventory-service" and (.properties.headers["x-failure-reason"] | startswith("unknown message type")) and (.properties.headers["x-failed-at"] != null)' <<<"$dead" >/dev/null; then
+  echo "PASS  poison command went straight to the DLQ with its failure reason, time, service and attempt count"
+else echo "FAIL  poison command did not reach inventory.commands.dlq as expected: $dead"; fail=1; fi
 
 exit $fail

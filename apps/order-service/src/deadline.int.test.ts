@@ -153,6 +153,11 @@ describe('retrying a deadline job', () => {
       const broken = await waitFor(async () => q.getJob(paymentDeadlineJobId(brokenOrder)));
       await waitFor(async () => broken.isFailed(), 5000, 25);
       expect(attempts.get(brokenOrder)).toBe(3);
+      // it stays in the failed set with its failure context; read the job again, the one above predates the failure
+      const stuck = (await q.getJob(paymentDeadlineJobId(brokenOrder)))!;
+      expect(stuck).toMatchObject({ attemptsMade: 3, failedReason: 'database unavailable' });
+      expect(stuck.opts).toMatchObject({ attempts: 3, backoff: { type: 'exponential' } });
+      expect((await q.getFailed()).map((j) => j.id)).toContain(paymentDeadlineJobId(brokenOrder));
     } finally {
       await worker.close();
       await q.obliterate({ force: true });

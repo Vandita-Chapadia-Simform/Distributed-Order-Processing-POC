@@ -12,7 +12,7 @@ import {
   type ReleaseStock,
   type ReserveStock,
 } from '@dop/contracts';
-import { connectRabbit, declareTopology, deleteTopology, publishMessage, systemTopology, deadLetterQueueName, type Rabbit } from '@dop/messaging';
+import { connectRabbit, declareTopology, deleteTopology, publishMessage, retryQueueName, systemTopology, deadLetterQueueName, type Rabbit } from '@dop/messaging';
 import { createTestDb, testPrefix, testUrls, waitFor, type TestDb } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { inventoryMigrations } from './migrations';
@@ -469,5 +469,31 @@ describe('failures', () => {
     expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'inventory-service', 'x-attempt': 4 });
     expect((await db.pool.query('SELECT 1 FROM inbox WHERE message_id = $1', [c.messageId])).rowCount).toBe(0);
     expect(await stockOf(gadget)).toEqual({ on_hand: 10, reserved: 0 });
+  });
+});
+
+describe('messages it cannot read', () => {
+  const unreadable: [string, (c: ReserveStock) => object, string | RegExp][] = [
+    ['a payload of the wrong shape', (c) => ({ ...c, payload: { lines: 'none' } }), /^invalid message: payload\.lines/],
+    ['a type no inventory command has', (c) => ({ ...c, type: 'ShipStock' }), 'unknown message type "ShipStock"'],
+    ['a schema version it cannot read', (c) => ({ ...c, schemaVersion: 2 }), 'unsupported schemaVersion 2'],
+  ];
+
+  it.each(unreadable)('sends %s straight to the DLQ, untried and unanswered, with its failure context', async (_name, make, reason) => {
+    const c = command([{ sku: await sku(5), qty: 1 }]);
+    const bad = make(c) as ReserveStock;
+    await publishMessage(rabbit.channel, topo.exchanges.commands, routingKeys.reserveStock, bad);
+
+    const dead = await deadLetter(c.messageId);
+    expect(dead.properties.headers).toMatchObject({
+      'x-attempt': 1,
+      'x-failed-service': 'inventory-service',
+      'x-original-queue': topo.queues.inventoryCommands,
+    });
+    expect(String(dead.properties.headers!['x-failure-reason'])).toMatch(reason instanceof RegExp ? reason : new RegExp(`^${reason}$`));
+    expect(Date.parse(dead.properties.headers!['x-failed-at'])).not.toBeNaN();
+    expect(JSON.parse(dead.content.toString())).toEqual(bad); // the original body, so it can be replayed
+    expect(repliesTo(c.orderId)).toEqual([]);
+    for (let tier = 1; tier <= 3; tier++) expect((await rabbit.channel.checkQueue(retryQueueName(topo.queues.inventoryCommands, tier))).messageCount).toBe(0);
   });
 });

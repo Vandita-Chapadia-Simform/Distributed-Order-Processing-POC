@@ -375,7 +375,7 @@ Delays are env-configurable. Demo defaults are short; production-style values ar
 
 Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`. `x-attempt` tracks the tier; the broker's `x-death` is not relied on.
 
-Non-retryable (go straight to the DLQ): Zod validation failure, unknown message type, unsupported `schemaVersion`. Business outcomes (out of stock, declined) are normal replies, never failures.
+Non-retryable (go straight to the DLQ, with `x-attempt` 1 and no wait in a retry tier): a body that is not JSON, a Zod validation failure, an unknown message type, an unsupported `schemaVersion` (only version 1 is read). A consumer reads a message with `parseMessage`, which throws `NonRetryableError` for these; a handler may throw it for any other failure that trying again cannot fix. The schema version is checked before the shape, so a message from a newer producer is reported as unsupported, not as invalid. Business outcomes (out of stock, declined) are normal replies, never failures.
 
 ## 7. Idempotency and ordering
 
