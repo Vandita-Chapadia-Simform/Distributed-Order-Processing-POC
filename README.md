@@ -17,7 +17,7 @@ Inner loop: `pnpm infra:up` for infrastructure only, then `pnpm dev` (order-serv
 
 | Infra | Address |
 |---|---|
-| Postgres | localhost:5432 (a database and role per service, see `infra/postgres/init.sql`) |
+| Postgres | localhost:5433 (a database and role per service, see `infra/postgres/init.sql`) |
 | RabbitMQ | localhost:5672, management UI localhost:15672 (guest/guest) |
 | Redis (AOF on) | localhost:6379 |
 | Mailpit | SMTP localhost:1025, UI localhost:8025 |

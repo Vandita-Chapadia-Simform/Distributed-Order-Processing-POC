@@ -3,7 +3,7 @@
 # Connects via the service hostname (not loopback) so password authentication applies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-C="docker compose -f infra/docker-compose.yml exec -T"
+C="${DOCKER:-docker} compose -f infra/docker-compose.yml exec -T"
 dbs=(orders payments inventory notifications projections)
 users=(orders_svc payments_svc inventory_svc notifications_svc projector_svc)
 fail=0
