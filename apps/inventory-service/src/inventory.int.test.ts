@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
+  commitStockSchema,
   outOfStockReplySchema,
   reserveStockSchema,
   routingKeys,
+  stockCommittedReplySchema,
   stockReservedReplySchema,
+  type CommitStock,
   type ReserveStock,
 } from '@dop/contracts';
 import { connectRabbit, declareTopology, deleteTopology, publishMessage, systemTopology, deadLetterQueueName, type Rabbit } from '@dop/messaging';
@@ -71,6 +74,31 @@ function command(lines: ReserveStock['payload']['lines'], over: Partial<ReserveS
     payload: { lines },
     ...over,
   });
+}
+
+function commitCommand(orderId: string, reservationId: string, over: Partial<CommitStock> = {}): CommitStock {
+  return commitStockSchema.parse({
+    messageId: randomUUID(),
+    schemaVersion: 1,
+    type: 'CommitStock',
+    orderId,
+    correlationId: orderId,
+    causationId: randomUUID(),
+    occurredAt: new Date().toISOString(),
+    actor: { kind: 'system', id: 'order-service' },
+    payload: { reservationId },
+    ...over,
+  });
+}
+
+const sendCommit = (c: CommitStock) => publishMessage(rabbit.channel, topo.exchanges.commands, routingKeys.commitStock, c);
+
+/** Reserve stock for a new order and return what the order needs to commit it. */
+async function reserved(lines: ReserveStock['payload']['lines']) {
+  const c = command(lines);
+  await send(c);
+  const r = stockReservedReplySchema.parse((await replyFor(c.orderId)).body);
+  return { orderId: c.orderId, reservationId: r.payload.reservationId };
 }
 
 const send = (c: ReserveStock) => publishMessage(rabbit.channel, topo.exchanges.commands, routingKeys.reserveStock, c);
@@ -187,6 +215,62 @@ describe('reserving stock', () => {
     expect(await outcome(1)).toBe('reserved'); // 0 left
     expect(await outcome(1)).toBe('short:0');
     expect(await stockOf(rare)).toEqual({ on_hand: 3, reserved: 3 });
+  });
+});
+
+describe('committing stock', () => {
+  it('moves the reserved stock out of on-hand and replies StockCommitted', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    const c = commitCommand(orderId, reservationId);
+    await sendCommit(c);
+    const reply = await replyFor(orderId, 2);
+    expect(reply.key).toBe(routingKeys.stockCommitted);
+    expect(stockCommittedReplySchema.parse(reply.body)).toMatchObject({
+      orderId,
+      causationId: c.messageId,
+      actor: { kind: 'system', id: 'inventory-service' },
+      payload: { reservationId },
+    });
+    expect(await stockOf(widget)).toEqual({ on_hand: 6, reserved: 0 });
+    expect((await db.pool.query('SELECT status FROM reservations WHERE order_id = $1', [orderId])).rows[0].status).toBe('committed');
+  });
+
+  it('commits once under a duplicate command, and answers a resent commit without taking more stock', async () => {
+    const widget = await sku(10);
+    const { orderId, reservationId } = await reserved([{ sku: widget, qty: 4 }]);
+    const c = commitCommand(orderId, reservationId);
+    await sendCommit(c);
+    await sendCommit(c); // same messageId: the inbox absorbs it
+    await sendCommit(commitCommand(orderId, reservationId)); // new messageId: already committed, answer again
+    await settled();
+    expect(await stockOf(widget)).toEqual({ on_hand: 6, reserved: 0 });
+    expect(repliesTo(orderId).map((r) => r.key)).toEqual([routingKeys.stockReserved, routingKeys.stockCommitted, routingKeys.stockCommitted]);
+  });
+
+  it('commits every line of the reservation', async () => {
+    const [a, b] = [await sku(5), await sku(5)];
+    const { orderId, reservationId } = await reserved([{ sku: a, qty: 2 }, { sku: b, qty: 3 }]);
+    await sendCommit(commitCommand(orderId, reservationId));
+    await replyFor(orderId, 2);
+    expect(await stockOf(a)).toEqual({ on_hand: 3, reserved: 0 });
+    expect(await stockOf(b)).toEqual({ on_hand: 2, reserved: 0 });
+  });
+
+  it('dead-letters a commit for a reservation that does not exist, changing nothing', async () => {
+    const orderId = randomUUID();
+    const c = commitCommand(orderId, randomUUID());
+    await sendCommit(c);
+    const dlq = deadLetterQueueName(topo.queues.inventoryCommands);
+    const dead = await waitFor(async () => {
+      for (;;) {
+        const m = await rabbit.channel.get(dlq, { noAck: true });
+        if (!m) return undefined;
+        if (JSON.parse(m.content.toString()).messageId === c.messageId) return m;
+      }
+    }, 5000, 20);
+    expect(dead.properties.headers).toMatchObject({ 'x-failed-service': 'inventory-service' });
+    expect(repliesTo(orderId)).toEqual([]);
   });
 });
 

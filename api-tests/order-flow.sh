@@ -8,8 +8,8 @@ fail=0
 cmd() { BASE_URL=$1 ./scripts/api.sh "${@:2}" || fail=1; }
 
 # Poll the query side until an order reaches a status (eventual consistency across the broker hops).
-wait_status() { # id status
-  for _ in $(seq 1 60); do
+wait_status() { # id status [tries]
+  for _ in $(seq 1 "${3:-60}"); do
     [ "$(curl -s "$QUERY_URL/orders/$1" | jq -r '.status // empty')" = "$2" ] && return 0
     sleep 0.25
   done
@@ -17,7 +17,7 @@ wait_status() { # id status
 }
 
 key="flow-$(date +%s%N)"
-body='{"lines":[{"sku":"SKU-WIDGET","qty":2},{"sku":"SKU-GADGET","qty":1}],"simulate":"decline"}'
+body='{"lines":[{"sku":"SKU-WIDGET","qty":2},{"sku":"SKU-GADGET","qty":1}],"simulate":"success"}'
 
 cmd "$ORDER_URL" POST /orders -d "$body" --name "missing idempotency key is rejected" --status 400
 cmd "$ORDER_URL" POST /orders -H "Idempotency-Key: $key" -d '{"lines":[]}' --name "empty lines are rejected" --status 400
@@ -38,9 +38,17 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 [ $ok = 1 ] && echo "PASS  order visible on the query side" || { echo "FAIL  order $id never became visible"; fail=1; }
-if wait_status "$id" StockReserved; then echo "PASS  stock was reserved through RabbitMQ"; else echo "FAIL  order $id never reached StockReserved"; fail=1; fi
+if wait_status "$id" Confirmed; then echo "PASS  order was reserved, paid and committed through RabbitMQ and reached Confirmed"; else echo "FAIL  order $id never reached Confirmed"; fail=1; fi
 cmd "$QUERY_URL" GET "/orders/$id" --name "summary is correct" --status 200 \
-  --jq '.status == "StockReserved" and .customerId == "flow-customer" and .simulate == "decline" and .totalCents == 8997 and (.lines | length) == 2 and .version == 2'
+  --jq '.status == "Confirmed" and .customerId == "flow-customer" and .simulate == "success" and .totalCents == 8997 and (.lines | length) == 2 and .version == 5'
+cmd "$QUERY_URL" GET "/orders/$id/timeline" --name "timeline lists every step with who and when" --status 200 \
+  --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentSucceeded","StockCommitted","OrderConfirmed"] and ([.entries[].actor.id] == ["flow-customer","inventory-service","payment-service","inventory-service","inventory-service"]) and all(.entries[]; .occurredAt != null)'
+cmd "$ORDER_URL" GET "/admin/orders/$id/events" --name "raw event stream is readable through the admin endpoint" --status 200 \
+  --jq '(.events | length) == 5 and .events[0].type == "OrderPlaced" and .events[4].type == "OrderConfirmed"'
+
+# Flaky provider: transient failures go through the retry tiers, then the order still confirms.
+flaky=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-flaky" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"flaky"}' | jq -r '.orderId // empty')
+if [ -n "$flaky" ] && wait_status "$flaky" Confirmed 160; then echo "PASS  flaky payment retried and the order is Confirmed"; else echo "FAIL  flaky order $flaky never reached Confirmed"; fail=1; fi
 
 # Out of stock: the zero-stock SKU is rejected.
 soldout=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-soldout" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-SOLDOUT","qty":1}]}' | jq -r '.orderId // empty')

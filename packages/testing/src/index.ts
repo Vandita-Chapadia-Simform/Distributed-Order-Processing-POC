@@ -9,6 +9,7 @@ export const testUrls = {
   projections:
     process.env.TEST_PROJECTIONS_DATABASE_URL ?? 'postgres://projector_svc:projector_svc@localhost:5433/projections',
   inventory: process.env.TEST_INVENTORY_DATABASE_URL ?? 'postgres://inventory_svc:inventory_svc@localhost:5433/inventory',
+  payments: process.env.TEST_PAYMENTS_DATABASE_URL ?? 'postgres://payments_svc:payments_svc@localhost:5433/payments',
   redis: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379',
   rabbit: process.env.TEST_RABBIT_URL ?? 'amqp://guest:guest@localhost:5672',
 };

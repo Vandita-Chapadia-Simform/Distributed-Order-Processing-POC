@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { eventSchema } from './envelope';
+import { actorSchema } from './actor';
+import { eventEnvelopeSchema, eventSchema } from './envelope';
 import { missingLineSchema } from './inventory';
 
 export const ORDER_EVENTS_STREAM = 'orders.events';
@@ -51,11 +52,22 @@ export type OrderRejectedPayload = z.infer<typeof orderRejectedPayloadSchema>;
 export const orderRejectedEventSchema = eventSchema('OrderRejected', orderRejectedPayloadSchema);
 export type OrderRejectedEvent = z.infer<typeof orderRejectedEventSchema>;
 
+export const paymentSucceededEventSchema = eventSchema(
+  'PaymentSucceeded',
+  z.object({ paymentId: z.uuid(), amount: z.number().int().nonnegative() }),
+);
+export type PaymentSucceededEvent = z.infer<typeof paymentSucceededEventSchema>;
+
+export const stockCommittedEventSchema = eventSchema('StockCommitted', z.object({ reservationId: z.uuid() }));
+export type StockCommittedEvent = z.infer<typeof stockCommittedEventSchema>;
+
+export const orderConfirmedEventSchema = eventSchema('OrderConfirmed', z.object({ total: z.number().int().nonnegative() }));
+export type OrderConfirmedEvent = z.infer<typeof orderConfirmedEventSchema>;
+
 // ---- query side: read model ----
 
-export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Rejected']);
+export const orderStatusSchema = z.enum(['Placed', 'StockReserved', 'Paid', 'Confirmed', 'Rejected']);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
-
 
 export const orderSummarySchema = z.object({
   orderId: z.uuid(),
@@ -68,3 +80,20 @@ export const orderSummarySchema = z.object({
   version: z.number().int().positive(),
 });
 export type OrderSummary = z.infer<typeof orderSummarySchema>;
+
+/** One step in an Order's history: what happened, who did it and when. */
+export const timelineEntrySchema = z.object({
+  version: z.number().int().positive(),
+  type: z.string().min(1),
+  actor: actorSchema,
+  occurredAt: z.iso.datetime(),
+  payload: z.unknown(),
+});
+export type TimelineEntry = z.infer<typeof timelineEntrySchema>;
+
+export const orderTimelineSchema = z.object({ orderId: z.uuid(), entries: z.array(timelineEntrySchema) });
+export type OrderTimeline = z.infer<typeof orderTimelineSchema>;
+
+/** The raw event stream of one Order, as stored (admin audit view). */
+export const orderEventsResponseSchema = z.object({ orderId: z.uuid(), events: z.array(eventEnvelopeSchema).min(1) });
+export type OrderEventsResponse = z.infer<typeof orderEventsResponseSchema>;

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { EVENT_SCHEMA_VERSION, type MessageEnvelope } from '@dop/contracts';
 import type { Migration, Pool, PoolClient } from '@dop/db';
 import { withTransaction } from '@dop/db';
 import type { OutboxRecord, Publisher } from '@dop/outbox';
@@ -36,7 +38,7 @@ export const deadLetterQueueName = (queue: string) => `${queue}.dlq`;
 
 export interface SystemTopology {
   exchanges: { commands: string; replies: string };
-  queues: { inventoryCommands: string; orderReplies: string };
+  queues: { inventoryCommands: string; paymentCommands: string; orderReplies: string };
   spec: TopologySpec;
 }
 
@@ -46,7 +48,11 @@ export function systemTopology({
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
 }: { prefix?: string; retryDelaysMs?: number[] } = {}): SystemTopology {
   const exchanges = { commands: `${prefix}commands`, replies: `${prefix}replies` };
-  const queues = { inventoryCommands: `${prefix}inventory.commands`, orderReplies: `${prefix}order.replies` };
+  const queues = {
+    inventoryCommands: `${prefix}inventory.commands`,
+    paymentCommands: `${prefix}payment.commands`,
+    orderReplies: `${prefix}order.replies`,
+  };
   return {
     exchanges,
     queues,
@@ -54,6 +60,7 @@ export function systemTopology({
       exchanges: [exchanges.commands, exchanges.replies],
       queues: [
         { name: queues.inventoryCommands, exchange: exchanges.commands, bindings: ['inventory.*'] },
+        { name: queues.paymentCommands, exchange: exchanges.commands, bindings: ['payment.*'] },
         { name: queues.orderReplies, exchange: exchanges.replies, bindings: ['inventory.*', 'payment.*'] },
       ],
       retryDelaysMs,
@@ -133,6 +140,15 @@ export async function connectRabbit(url: string, { onLost }: ConnectOptions = {}
       await connection.close().catch(() => undefined);
     },
   };
+}
+
+// ----------------------------------------------------------------- messages
+
+export type MessageInit = Pick<MessageEnvelope, 'type' | 'orderId' | 'correlationId' | 'causationId' | 'actor' | 'payload'>;
+
+/** A Command or Reply envelope with a fresh message id and the current time. */
+export function createMessage(init: MessageInit): MessageEnvelope {
+  return { messageId: randomUUID(), schemaVersion: EVENT_SCHEMA_VERSION, occurredAt: new Date().toISOString(), ...init };
 }
 
 // -------------------------------------------------------------- publishing

@@ -6,6 +6,8 @@ export const routingKeys = {
   reserveStock: 'inventory.reserve',
   stockReserved: 'inventory.reserved',
   outOfStock: 'inventory.out-of-stock',
+  commitStock: 'inventory.commit',
+  stockCommitted: 'inventory.committed',
 } as const;
 
 /** The envelope Commands and Replies carry over RabbitMQ. */
@@ -43,3 +45,9 @@ export type MissingLine = z.infer<typeof missingLineSchema>;
 
 export const outOfStockReplySchema = messageSchema('OutOfStock', z.object({ missingLines: z.array(missingLineSchema).min(1) }));
 export type OutOfStockReply = z.infer<typeof outOfStockReplySchema>;
+
+export const commitStockSchema = messageSchema('CommitStock', z.object({ reservationId: z.uuid() }));
+export type CommitStock = z.infer<typeof commitStockSchema>;
+
+export const stockCommittedReplySchema = messageSchema('StockCommitted', z.object({ reservationId: z.uuid() }));
+export type StockCommittedReply = z.infer<typeof stockCommittedReplySchema>;

@@ -41,3 +41,42 @@ export function orderRejected(orderId: string, version = 2): EventEnvelope {
     orderId,
   );
 }
+
+export function paymentSucceeded(orderId: string, version = 3): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'PaymentSucceeded',
+      version,
+      occurredAt: '2026-12-13T10:00:02.000Z',
+      payload: { paymentId: randomUUID(), amount: 3998 },
+      actor: { kind: 'system', id: 'payment-service' },
+    },
+    orderId,
+  );
+}
+
+export function stockCommitted(orderId: string, version = 4): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'StockCommitted',
+      version,
+      occurredAt: '2026-12-13T10:00:03.000Z',
+      payload: { reservationId: randomUUID() },
+      actor: { kind: 'system', id: 'inventory-service' },
+    },
+    orderId,
+  );
+}
+
+export function orderConfirmed(orderId: string, version = 5): EventEnvelope {
+  return orderPlaced(
+    {
+      type: 'OrderConfirmed',
+      version,
+      occurredAt: '2026-12-13T10:00:03.000Z',
+      payload: { total: 3998 },
+      actor: { kind: 'system', id: 'inventory-service' },
+    },
+    orderId,
+  );
+}

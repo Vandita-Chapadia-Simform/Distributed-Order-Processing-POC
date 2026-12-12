@@ -1,33 +1,53 @@
+import type { SimulationMode } from '@dop/contracts';
 import { evolve, type OrderEvent, type OrderState } from './order';
 
-/** A Command the saga sends to another service. */
+/** Commands the saga sends to other services. */
 export interface ReserveStockCommand {
   type: 'ReserveStock';
   lines: { sku: string; qty: number }[];
 }
-export type OrderSagaCommand = ReserveStockCommand;
+export interface ChargePaymentCommand {
+  type: 'ChargePayment';
+  amount: number;
+  simulate: SimulationMode;
+}
+export interface CommitStockCommand {
+  type: 'CommitStock';
+  reservationId: string;
+}
+export type OrderSagaCommand = ReserveStockCommand | ChargePaymentCommand | CommitStockCommand;
+
+/** The one Command an order in this state waits on, with its data; null when it waits on nothing. */
+function commandFor(state: OrderState | null): OrderSagaCommand | null {
+  switch (state?.status) {
+    case 'Placed':
+      return { type: 'ReserveStock', lines: state.lines.map(({ sku, qty }) => ({ sku, qty })) };
+    case 'StockReserved':
+      return { type: 'ChargePayment', amount: state.totalCents, simulate: state.simulate };
+    case 'Paid':
+      if (!state.reservationId) throw new Error(`Order ${state.orderId} is Paid without a reservation`);
+      return { type: 'CommitStock', reservationId: state.reservationId };
+    default:
+      return null;
+  }
+}
 
 /**
- * The Command an order is currently waiting on, if any. The saga keeps at most one
- * outstanding per order, so ordering never depends on the broker.
+ * The Command an order is currently waiting on, if any. Every state waits on at most one,
+ * so the saga keeps one outstanding per order and ordering never depends on the broker.
  */
 export function outstandingCommand(state: OrderState | null): OrderSagaCommand['type'] | null {
-  return state?.status === 'Placed' ? 'ReserveStock' : null;
+  return commandFor(state)?.type ?? null;
 }
 
 /**
  * Commands to send after `events` were recorded on top of `before`. Pure.
- * A command goes out only on a transition from "waiting on nothing" into a state that waits for one.
+ * Events mean a reply arrived, so the order moved on: send the command of the state it reached.
+ * No events (a duplicate or late reply) means nothing moved and nothing is sent.
  */
 export function nextCommands(before: OrderState | null, events: OrderEvent[]): OrderSagaCommand[] {
-  const commands: OrderSagaCommand[] = [];
-  let state = before;
-  for (const event of events) {
-    const waitingBefore = outstandingCommand(state);
-    state = evolve(state, event, state?.orderId ?? '');
-    if (waitingBefore === null && outstandingCommand(state) === 'ReserveStock') {
-      commands.push({ type: 'ReserveStock', lines: state.lines.map(({ sku, qty }) => ({ sku, qty })) });
-    }
-  }
-  return commands;
+  if (events.length === 0) return [];
+  const after = events.reduce<OrderState | null>((state, event) => evolve(state, event, state?.orderId ?? ''), before);
+  const command = commandFor(after);
+  return command ? [command] : [];
 }

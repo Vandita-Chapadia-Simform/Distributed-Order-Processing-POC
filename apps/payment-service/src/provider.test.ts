@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest';
+import { mockProvider } from './provider';
+
+const charge = (simulate: Parameters<ReturnType<typeof mockProvider>['charge']>[0]['simulate'], attempt = 0) => ({
+  orderId: 'o1',
+  amount: 1000,
+  simulate,
+  attempt,
+});
+
+describe('mock payment provider', () => {
+  it('succeeds in success mode', async () => {
+    expect(await mockProvider().charge(charge('success'))).toEqual({ status: 'succeeded' });
+  });
+
+  it('declines in decline mode, with a reason', async () => {
+    expect(await mockProvider().charge(charge('decline'))).toEqual({ status: 'declined', reason: 'card_declined' });
+  });
+
+  it('fails transiently on the first two attempts in flaky mode, then succeeds', async () => {
+    const provider = mockProvider();
+    await expect(provider.charge(charge('flaky', 0))).rejects.toThrow(/unavailable/);
+    await expect(provider.charge(charge('flaky', 1))).rejects.toThrow(/unavailable/);
+    expect(await provider.charge(charge('flaky', 2))).toEqual({ status: 'succeeded' });
+  });
+
+  it('fails flaky charges as many times as configured', async () => {
+    const provider = mockProvider({ flakyFailures: 1 });
+    await expect(provider.charge(charge('flaky', 0))).rejects.toThrow();
+    expect(await provider.charge(charge('flaky', 1))).toEqual({ status: 'succeeded' });
+    expect(await mockProvider({ flakyFailures: 0 }).charge(charge('flaky', 0))).toEqual({ status: 'succeeded' });
+  });
+
+  it.each(['timeout', 'hang'] as const)('does not support the %s mode yet', async (mode) => {
+    await expect(mockProvider().charge(charge(mode))).rejects.toThrow(/not supported/);
+  });
+});

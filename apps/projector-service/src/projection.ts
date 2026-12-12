@@ -1,8 +1,11 @@
 import {
   eventEnvelopeSchema,
   orderPlacedPayloadSchema,
+  type Actor,
   type EventEnvelope,
   type OrderSummary,
+  type OrderTimeline,
+  type TimelineEntry,
 } from '@dop/contracts';
 import { withTransaction, type Pool } from '@dop/db';
 import { consume, ensureGroup, HaltConsumer } from '@dop/streams';
@@ -28,10 +31,19 @@ export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): 
       return summary && { ...summary, status: 'StockReserved', version: event.version };
     case 'OrderRejected':
       return summary && { ...summary, status: 'Rejected', version: event.version };
+    case 'PaymentSucceeded':
+      return summary && { ...summary, status: 'Paid', version: event.version };
+    case 'OrderConfirmed':
+      return summary && { ...summary, status: 'Confirmed', version: event.version };
     default:
       // Not a fact this read model cares about yet: keep it, but advance the version.
       return summary ? { ...summary, version: event.version } : summary;
   }
+}
+
+/** One timeline line for an event: what happened, who did it and when. Pure. */
+export function toTimelineEntry(event: EventEnvelope): TimelineEntry {
+  return { version: event.version, type: event.type, actor: event.actor, occurredAt: event.occurredAt, payload: event.payload };
 }
 
 /** A stream is missing an event: applying later ones would corrupt the read model. */
@@ -94,9 +106,31 @@ export async function handleEvent(pool: Pool, event: EventEnvelope): Promise<'ap
         [next.orderId, next.status, next.customerId, next.totalCents, JSON.stringify(next.lines), next.simulate, next.placedAt, next.version],
       );
     }
+    await client.query(
+      'INSERT INTO order_timeline (stream_id, version, type, actor, occurred_at, payload) VALUES ($1, $2, $3, $4, $5, $6)',
+      [event.streamId, event.version, event.type, JSON.stringify(event.actor), event.occurredAt, JSON.stringify(event.payload ?? null)],
+    );
     await client.query('UPDATE projection_checkpoint SET last_version = $2 WHERE stream_id = $1', [event.streamId, event.version]);
     return 'applied';
   });
+}
+
+interface TimelineRow {
+  version: number;
+  type: string;
+  actor: Actor;
+  occurred_at: Date;
+  payload: unknown;
+}
+
+/** The timeline of an order in event order, or null when the projection has not seen the order yet. */
+export async function readTimeline(pool: Pool, orderId: string): Promise<OrderTimeline | null> {
+  const { rows } = await pool.query<TimelineRow>('SELECT * FROM order_timeline WHERE stream_id = $1 ORDER BY version', [orderId]);
+  if (rows.length === 0) return null;
+  return {
+    orderId,
+    entries: rows.map((r) => ({ version: r.version, type: r.type, actor: r.actor, occurredAt: r.occurred_at.toISOString(), payload: r.payload })),
+  };
 }
 
 export interface ProjectorOptions {

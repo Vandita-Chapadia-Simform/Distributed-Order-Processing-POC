@@ -117,3 +117,39 @@ describe('Order aggregate: stock reservation outcome', () => {
     expect(() => decide(null, reserved, seedCatalogue)).toThrowError(expect.objectContaining({ code: 'order_not_found' }));
   });
 });
+
+const PAYMENT = '33333333-3333-4333-8333-333333333333';
+const paid: OrderCommand = { type: 'RecordPaymentSucceeded', paymentId: PAYMENT, amount: 4_000 };
+const committed: OrderCommand = { type: 'RecordStockCommitted', reservationId: RESERVATION };
+
+/** The history after applying each command in turn to a freshly placed order. */
+function historyAfter(...commands: OrderCommand[]): OrderEvent[] {
+  return commands.reduce<OrderEvent[]>((history, command) => [...history, ...decide(fold(ORDER_ID, history), command, seedCatalogue)], placed());
+}
+
+describe('Order aggregate: payment and confirmation', () => {
+  it('moves StockReserved to Paid when the payment succeeds, recording who was paid and how much', () => {
+    const events = decide(fold(ORDER_ID, historyAfter(reserved)), paid, seedCatalogue);
+    expect(events).toEqual([{ type: 'PaymentSucceeded', payload: { paymentId: PAYMENT, amount: 4_000 } }]);
+    expect(fold(ORDER_ID, historyAfter(reserved, paid))).toMatchObject({ status: 'Paid', paymentId: PAYMENT, version: 3 });
+  });
+
+  it('records StockCommitted and OrderConfirmed together when the commit is confirmed, carrying the order total', () => {
+    const state = fold(ORDER_ID, historyAfter(reserved, paid));
+    expect(decide(state, committed, seedCatalogue)).toEqual([
+      { type: 'StockCommitted', payload: { reservationId: RESERVATION } },
+      { type: 'OrderConfirmed', payload: { total: state!.totalCents } },
+    ]);
+    expect(fold(ORDER_ID, historyAfter(reserved, paid, committed))).toMatchObject({ status: 'Confirmed', version: 5 });
+  });
+
+  it.each([
+    ['a payment before the stock is reserved', [], paid],
+    ['a duplicate payment reply', [reserved, paid], paid],
+    ['a commit before the payment', [reserved], committed],
+    ['a duplicate commit reply', [reserved, paid, committed], committed],
+    ['a payment after the order was rejected', [outOfStock], paid],
+  ] as const)('records nothing for %s', (_name, commands, command) => {
+    expect(decide(fold(ORDER_ID, historyAfter(...commands)), command, seedCatalogue)).toEqual([]);
+  });
+});

@@ -1,11 +1,12 @@
-import { ORDER_EVENTS_STREAM, orderPlacedEventSchema, placeOrderResponseSchema } from '@dop/contracts';
+import { ORDER_EVENTS_STREAM, orderEventsResponseSchema, orderPlacedEventSchema, placeOrderResponseSchema } from '@dop/contracts';
+import { withTransaction } from '@dop/db';
 import { createRelay } from '@dop/outbox';
 import { publishEvent } from '@dop/streams';
 import { createTestDb, createTestRedis, testUrls, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
-import { readStream } from './eventstore';
+import { appendEvents, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
 import { createPlaceOrder } from './place-order';
 
@@ -16,7 +17,11 @@ let app: ReturnType<typeof buildApp>;
 beforeAll(async () => {
   db = await createTestDb(testUrls.orders, orderMigrations());
   rd = createTestRedis();
-  app = buildApp({ serviceName: 'order-service', placeOrder: createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue }) });
+  app = buildApp({
+    serviceName: 'order-service',
+    placeOrder: createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue }),
+    readEvents: (orderId) => readStream(db.pool, orderId),
+  });
 });
 afterAll(async () => {
   await app.close();
@@ -117,6 +122,37 @@ describe('POST /orders', () => {
     const res = await post(body, { 'x-customer-id': 'cust-42' });
     const [event] = await readStream(db.pool, res.json().orderId);
     expect(orderPlacedEventSchema.parse(event).actor).toEqual({ kind: 'customer', id: 'cust-42' });
+  });
+});
+
+describe('GET /admin/orders/:id/events', () => {
+  it('returns the raw event stream in order, with id, version, time, actor, causation and payload', async () => {
+    const { orderId } = (await post(body, { 'x-customer-id': 'cust-9' })).json();
+    await withTransaction(db.pool, (client) =>
+      appendEvents(client, {
+        streamId: orderId,
+        expectedVersion: 1,
+        events: [{ type: 'StockReserved', payload: { reservationId: '22222222-2222-4222-8222-222222222222' } }],
+        actor: { kind: 'system', id: 'inventory-service' },
+        correlationId: orderId,
+        causationId: 'cause-1',
+      }),
+    );
+
+    const res = await app.inject({ method: 'GET', url: `/admin/orders/${orderId}/events` });
+    expect(res.statusCode).toBe(200);
+    const parsed = orderEventsResponseSchema.parse(res.json());
+    expect(parsed.events).toEqual(await readStream(db.pool, orderId));
+    expect(parsed.events.map((e) => [e.version, e.type, e.actor])).toEqual([
+      [1, 'OrderPlaced', { kind: 'customer', id: 'cust-9' }],
+      [2, 'StockReserved', { kind: 'system', id: 'inventory-service' }],
+    ]);
+    expect(parsed.events[1]).toMatchObject({ causationId: 'cause-1', payload: { reservationId: '22222222-2222-4222-8222-222222222222' } });
+  });
+
+  it('answers 404 for an order that has no events and 400 for an id that is not a UUID', async () => {
+    expect((await app.inject({ method: 'GET', url: '/admin/orders/11111111-1111-4111-8111-111111111111/events' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/admin/orders/not-an-id/events' })).statusCode).toBe(400);
   });
 });
 
