@@ -1,0 +1,34 @@
+import { type HealthResponse, type OrderSummary } from '@dop/contracts';
+import type { Pool } from '@dop/db';
+import Fastify from 'fastify';
+import { z } from 'zod';
+import { toSummary } from './projection';
+
+export interface AppOptions {
+  serviceName: string;
+  pool?: Pool;
+}
+
+const idParam = z.object({ id: z.uuid() });
+
+export function buildApp({ serviceName, pool }: AppOptions) {
+  const app = Fastify({ logger: false });
+
+  app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
+
+  if (pool) {
+    app.get('/orders/:id', async (req, reply): Promise<OrderSummary | void> => {
+      const params = idParam.safeParse(req.params);
+      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
+
+      const { rows } = await pool.query('SELECT * FROM order_summary WHERE order_id = $1', [params.data.id]);
+      if (!rows[0]) {
+        // The command side answers before the projection catches up: ask the client to retry.
+        return reply.code(404).header('Retry-After', '1').send({ error: 'not_found', message: 'Order not visible yet, retry shortly' });
+      }
+      return toSummary(rows[0]);
+    });
+  }
+
+  return app;
+}

@@ -9,11 +9,13 @@ Requires Node 22, pnpm and Docker.
 ```bash
 pnpm install
 pnpm up           # infra + services (Compose profile "apps"); waits until healthy
-curl localhost:3001/health
+curl localhost:3001/health   # order-service (command side)
+curl localhost:3002/health   # projector-service (query side)
+./api-tests/order-flow.sh    # place an order, read it back
 pnpm infra:down   # stop everything
 ```
 
-Inner loop: `pnpm infra:up` for infrastructure only, then `pnpm dev` (order-service with auto-reload on port 3001).
+Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DATABASE_URL` and `REDIS_URL` set (see `infra/docker-compose.yml` for the values), for example `pnpm --filter @dop/order-service dev`.
 
 | Infra | Address |
 |---|---|
@@ -26,6 +28,11 @@ Inner loop: `pnpm infra:up` for infrastructure only, then `pnpm dev` (order-serv
 
 ```bash
 pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
+```
+
+Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_REDIS_URL`.
+
+```bash
 ./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)
 ```
 
