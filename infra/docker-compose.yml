@@ -162,6 +162,28 @@ services:
       timeout: 3s
       retries: 20
 
+  ops-api:
+    profiles: ["apps"]
+    restart: on-failure
+    build:
+      context: ..
+      dockerfile: apps/ops-api/Dockerfile
+    environment:
+      PORT: "3006"
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
+    ports: ["3006:3006"]
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_period: 10s
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
 volumes:
   postgres-data:
   redis-data:

@@ -1,5 +1,6 @@
 import { type HealthResponse, type OrderSummary, type OrderTimeline } from '@dop/contracts';
 import type { Pool } from '@dop/db';
+import { registerDocs } from '@dop/docs';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import { readTimeline, toSummary } from './projection';
@@ -13,6 +14,7 @@ const idParam = z.object({ id: z.uuid() });
 
 export function buildApp({ serviceName, pool }: AppOptions) {
   const app = Fastify({ logger: false });
+  registerDocs(app, 'projector-service'); // first, so it sees every route below
 
   app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
 

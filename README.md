@@ -14,9 +14,26 @@ curl localhost:3002/health   # projector-service (query side)
 curl localhost:3003/health   # inventory-service
 curl localhost:3004/health   # payment-service (mock provider)
 curl localhost:3005/health   # notification-service (emails through BullMQ to Mailpit)
+curl localhost:3006/health   # ops-api (inspect, replay and discard dead letters)
 ./api-tests/order-flow.sh    # place orders, follow them to their end, find their emails in Mailpit
+./api-tests/ops-flow.sh      # park a dead letter, replay it to the limit of 5, discard it, read the audit log
 pnpm infra:down   # stop everything
 ```
+
+## Services
+
+| Service | Port | Role | Data |
+|---|---|---|---|
+| `order-service` | 3001 | Command side: places and cancels orders (event-sourced Order aggregate), runs the saga | `orders` (event store, outbox) |
+| `projector-service` | 3002 | Query side: builds the order summary and timeline from the Redis Stream | `projections` |
+| `inventory-service` | 3003 | Reserves, commits and releases stock from RabbitMQ commands | `inventory` |
+| `payment-service` | 3004 | Mock payment provider (`simulate` modes) | `payments` |
+| `notification-service` | 3005 | Emails through a BullMQ queue to Mailpit | `notifications` |
+| `ops-api` | 3006 | Operator API for dead letters; no database | none (audit log in the `ops.audit` stream) |
+
+Every service serves Swagger UI at `/docs` (for example `localhost:3001/docs`) and its OpenAPI 3.1 document at `/openapi.json`. The documents are built from the Zod schemas in `packages/contracts` by `packages/docs`; a test per service fails if a route is added without documenting it.
+
+Shared code lives in `packages/`: `contracts` (schemas, events, glossary types), `config`, `db` (pool and SQL migrations), `outbox`, `messaging` (RabbitMQ topology, retry and DLQ consumer, inbox), `streams` (Redis Streams), `docs` (OpenAPI) and `testing`.
 
 Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DATABASE_URL` and `REDIS_URL` set (see `infra/docker-compose.yml` for the values), for example `pnpm --filter @dop/order-service dev`.
 
@@ -31,7 +48,19 @@ Order requests choose how the mock payment provider behaves with `simulate`: `su
 
 `POST :3001/orders/:id/cancel` (optional body `{"reason": "..."}`) cancels an order in `Placed`, `StockReserved` or `Paid`: it shows `Cancelling` while the reply it was waiting for lands and the compensations run one at a time (refund, then release, including committed stock), then `Cancelled`. A confirmed or otherwise finished order answers `409`; if the order keeps changing under the request, it answers `503` with `Retry-After` and records nothing.
 
-Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`job.retry('failed', { resetAttemptsMade: true })`, for now by hand; ops-api will offer it) to deliver the email.
+Dead letters: ops-api (3006, no database) is the operator's one API for the RabbitMQ `*.dlq` queues and the failed BullMQ jobs. Every change needs the operator in `X-Operator-Id` and is recorded in the `ops.audit` stream.
+
+```bash
+curl localhost:3006/dead-letters                                   # id, routing key, attempts, reason, payload (?queue=<dlq or job queue>)
+curl -X POST -H 'X-Operator-Id: ada' localhost:3006/dead-letters/inventory.commands.dlq/<id>/replay   # back to its original queue
+curl -X POST -H 'X-Operator-Id: ada' localhost:3006/dead-letters/replay                                # replay all (?queue=...)
+curl -X DELETE -H 'X-Operator-Id: ada' localhost:3006/dead-letters/<queue>/<id>                        # discard
+curl localhost:3006/stats; curl localhost:3006/audit
+```
+
+A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes.
+
+Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`POST localhost:3006/dead-letters/send-email/<job id>/replay` with an `X-Operator-Id` header, see Dead letters above) to deliver the email.
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 
@@ -45,10 +74,13 @@ Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECO
 pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
 ```
 
-Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL` and `TEST_INVENTORY_DATABASE_URL`, `TEST_PAYMENTS_DATABASE_URL`, `TEST_REDIS_URL` and `TEST_RABBIT_URL`. Tests use their own prefixed exchanges and queues.
+Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL`, `TEST_INVENTORY_DATABASE_URL`, `TEST_PAYMENTS_DATABASE_URL`, `TEST_NOTIFICATIONS_DATABASE_URL`, `TEST_REDIS_URL`, `TEST_RABBIT_URL` and `TEST_MAILPIT_SMTP_HOST` / `TEST_MAILPIT_SMTP_PORT` / `TEST_MAILPIT_API_URL`. Tests use their own prefixed exchanges and queues.
 
 ```bash
 ./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)
+./api-tests/order-flow.sh  # end to end against the running stack; ops-flow.sh covers ops-api
 ```
+
+CI (`.github/workflows/ci.yml`) runs the four checks against Compose infrastructure (`check`), then builds and starts every service, health-checks ports 3001 to 3006 and runs both api-tests scripts (`compose`).
 
 `pnpm boundaries` fails if one app imports another; share code through `packages/*`.

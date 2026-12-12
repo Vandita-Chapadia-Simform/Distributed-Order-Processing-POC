@@ -182,6 +182,7 @@ describe('consumeQueue', () => {
     expect(JSON.parse(dead!.content.toString())).toEqual(original);
     expect(dead!.properties.headers).toMatchObject({
       'x-attempt': 4,
+      'x-routing-key': 'inventory.reserve', // the key it was first published with, kept through every retry
       'x-failure-reason': 'db is down',
       'x-failed-service': 'inventory-service',
       'x-original-queue': work,

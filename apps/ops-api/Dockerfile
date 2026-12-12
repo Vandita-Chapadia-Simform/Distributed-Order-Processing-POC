@@ -1,0 +1,18 @@
+FROM node:22-alpine
+RUN corepack enable
+WORKDIR /repo
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
+COPY apps/ops-api/package.json apps/ops-api/
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/docs/package.json packages/docs/
+COPY packages/config/package.json packages/config/
+COPY packages/db/package.json packages/db/
+COPY packages/outbox/package.json packages/outbox/
+COPY packages/messaging/package.json packages/messaging/
+COPY packages/streams/package.json packages/streams/
+COPY packages/testing/package.json packages/testing/
+RUN pnpm install --frozen-lockfile --filter @dop/ops-api...
+COPY packages packages
+COPY apps/ops-api apps/ops-api
+WORKDIR /repo/apps/ops-api
+CMD ["pnpm", "start"]

@@ -56,7 +56,9 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 ### ops-api
 - **Responsibility:** operator surface for dead letters. No database access.
 - **API:** list RabbitMQ `*.dlq` messages and BullMQ failed jobs (message id, routing key, attempts, failure reason, payload); replay one or all (max 5 replays each, tracked in `x-replay-count`); discard one (audit-logged with `operator` actor from `X-Operator-Id`); `GET /stats` (queue depths, failed counts).
-- **Transport:** AMQP (`basic.get` then republish) plus the RabbitMQ management HTTP API for depths; BullMQ `Queue` API against a configured list of queue names.
+- **Transport (as built):** AMQP only, no management HTTP API. A DLQ is read with `basic.get` and the messages are held unacknowledged, then put back, so listing is looking, not taking; replay republishes to the original queue (publisher confirm, then ack the DLQ copy) and drops `x-attempt` and the failure headers so the message gets a fresh run of retry tiers. Depths come from `checkQueue`. BullMQ `Queue` API against the two job queues, retrying through `job.retry('failed', { resetAttemptsMade: true })`. Operations on the DLQs run one at a time.
+- **Replay count:** `x-replay-count` on the message; for a BullMQ job a field in a Redis hash (BullMQ has no place for it). The 6th replay of either is refused with 409.
+- **Audit log:** ops-api has no database, so each replay and discard is an entry in the Redis Stream `ops.audit` (`GET /audit`), written before the action takes effect: a crash in between leaves an entry for something that did not happen, never the reverse. The routing key of a message is kept in `x-routing-key`, set by `consumeQueue` on first failure, because retry copies are sent by queue name.
 
 ## 2. Architecture
 
