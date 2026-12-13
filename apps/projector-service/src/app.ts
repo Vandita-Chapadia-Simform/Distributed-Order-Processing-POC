@@ -14,6 +14,8 @@ export interface AppOptions {
 }
 
 const idParam = z.object({ id: z.uuid() });
+const customerParam = z.object({ id: z.string().trim().min(1) });
+const nameParam = z.object({ name: z.string().min(1) });
 
 export function buildApp({ serviceName, pool, projectors = [] }: AppOptions) {
   const app = Fastify({ logger: false });
@@ -21,23 +23,19 @@ export function buildApp({ serviceName, pool, projectors = [] }: AppOptions) {
 
   // A halted read model (a gap in a stream) stops quietly serving stale reads: the health check says so.
   app.get('/health', async (_req, reply): Promise<HealthResponse | void> => {
-    const stopped = projectors.find((p) => p.halted());
-    if (stopped) return reply.code(503).send({ status: 'halted', service: serviceName, reason: `${stopped.name}: ${stopped.halted()!.message}` });
+    for (const p of projectors) {
+      const halted = p.halted();
+      if (halted) return reply.code(503).send({ status: 'halted', service: serviceName, reason: `${p.name}: ${halted.message}` });
+    }
     return { status: 'ok', service: serviceName };
   });
 
-  app.get('/admin/read-models', async (): Promise<ReadModelsResponse> => ({
-    readModels: await Promise.all(
-      projectors.map(async (p) => {
-        const { lag, pending } = await p.backlog();
-        const halted = p.halted();
-        return { name: p.name, group: p.group, state: halted ? ('halted' as const) : ('running' as const), reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0 };
-      }),
-    ),
-  }));
+  app.get('/admin/read-models', async (): Promise<ReadModelsResponse> => ({ readModels: await Promise.all(projectors.map((p) => p.status())) }));
 
   app.post('/admin/read-models/:name/rebuild', async (req, reply): Promise<RebuildResponse | void> => {
-    const projector = projectors.find((p) => p.name === (req.params as { name: string }).name);
+    const params = nameParam.safeParse(req.params);
+    if (!params.success) return reply.code(400).send({ error: 'invalid_read_model' });
+    const projector = projectors.find((p) => p.name === params.data.name);
     if (!projector) return reply.code(404).send({ error: 'unknown_read_model' });
     try {
       await projector.rebuild();
@@ -50,7 +48,9 @@ export function buildApp({ serviceName, pool, projectors = [] }: AppOptions) {
 
   if (pool) {
     app.get('/customers/:id/stats', async (req, reply): Promise<CustomerStats | void> => {
-      const stats = await readCustomerStats(pool, (req.params as { id: string }).id);
+      const params = customerParam.safeParse(req.params);
+      if (!params.success) return reply.code(400).send({ error: 'invalid_customer_id' });
+      const stats = await readCustomerStats(pool, params.data.id);
       if (!stats) return reply.code(404).send({ error: 'not_found', message: 'No orders seen for this customer' });
       return stats;
     });

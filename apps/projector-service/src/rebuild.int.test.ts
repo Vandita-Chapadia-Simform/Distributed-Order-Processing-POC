@@ -32,8 +32,8 @@ afterAll(async () => {
 });
 
 /** Start a projector for one read model on its own consumer group. */
-async function start(model = summaryModel, group = model.name === 'summary' ? 'projector' : model.name, errors: unknown[] = []) {
-  const p = await startProjector({ pool: db.pool, redis: rd.connect(), stream: rd.stream, group, consumer: `t-${randomUUID()}`, model, blockMs: 50, retryDelayMs: 20, onError: (e) => errors.push(e) });
+async function start(model = summaryModel, group = model.name === 'summary' ? 'projector' : model.name, errors: unknown[] = [], stream = rd.stream) {
+  const p = await startProjector({ pool: db.pool, redis: rd.connect(), stream, group, consumer: `t-${randomUUID()}`, model, blockMs: 50, retryDelayMs: 20, onError: (e) => errors.push(e) });
   running.push(p);
   return p;
 }
@@ -143,6 +143,34 @@ describe('rebuilding the read models', () => {
     const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(rejected.reason).toBeInstanceOf(RebuildInProgressError);
     await projector.stop();
+  });
+});
+
+describe('a rebuild that is interrupted', () => {
+  it('leaves the read model whole when Redis fails before the group was rewound: a restart still ends with every order', async () => {
+    const first = await start();
+    const ids = Object.values(await placeHistory());
+    await caughtUp(first);
+    await first.stop();
+
+    // Redis refuses to destroy the group: the rebuild dies after its first step.
+    const flaky = new Proxy(rd.connect(), {
+      get(target, key) {
+        if (key === 'xgroup') return (...args: unknown[]) => (args[0] === 'DESTROY' ? Promise.reject(new Error('redis went away')) : (target.xgroup as (...a: unknown[]) => unknown)(...args));
+        const value = target[key as keyof typeof target];
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const broken = await startProjector({ pool: db.pool, redis: flaky, stream: rd.stream, group: 'projector', consumer: 'flaky', blockMs: 50, retryDelayMs: 20 });
+    await expect(broken.rebuild()).rejects.toThrow('redis went away');
+    await broken.stop();
+
+    // The process restarts. If the tables had been emptied while the group kept its place, orders would be missing now.
+    const again = await start();
+    await caughtUp(again);
+    for (const id of ids) expect((await db.pool.query('SELECT 1 FROM order_summary WHERE order_id = $1', [id])).rowCount, id).toBe(1);
+    expect(again.halted()).toBeUndefined();
+    await again.stop();
   });
 });
 
@@ -289,5 +317,27 @@ describe('the health check of a projector', () => {
     expect(res.json()).toEqual({ status: 'ok', service: 'projector-service' });
     await app.close();
     await projector.stop();
+  });
+});
+
+describe('rebuilding a read model that halted', () => {
+  it('clears the halt, replays what is before the gap, and halts again at the gap, which is in the Stream for good', async () => {
+    const stream = `${rd.stream}.halted`; // its own Stream: the gap stays in it for good
+    const projector = await start(summaryModel, 'projector', [], stream);
+    const fine = randomUUID();
+    await publishEvent(rd.redis, stream, orderPlaced({}, fine));
+    const broken = randomUUID();
+    await publishEvent(rd.redis, stream, orderPlaced({}, broken));
+    await publishEvent(rd.redis, stream, orderPlaced({ version: 3, type: 'StockReserved', payload: { reservationId: randomUUID() } }, broken));
+    await expect(projector.done).rejects.toBeInstanceOf(GapError);
+    expect(projector.halted()).toBeDefined();
+
+    await db.pool.query('DELETE FROM order_summary'); // drift to repair
+    await projector.rebuild(); // it is not refused because the consumer is already down
+    await expect(projector.done).rejects.toBeInstanceOf(GapError); // the replay reaches the same gap
+    expect((await db.pool.query('SELECT 1 FROM order_summary WHERE order_id = $1', [fine])).rowCount).toBe(1); // what was before it is back
+    expect((await db.pool.query('SELECT version FROM order_summary WHERE order_id = $1', [broken])).rows[0].version).toBe(1);
+    await projector.stop();
+    await rd.redis.del(stream);
   });
 });

@@ -100,6 +100,10 @@ _Avoid_: Retry (retry is automatic)
 A read model built from Domain events to answer queries.
 _Avoid_: View, report table
 
+**Rebuild** (of a Projection):
+An operator emptying a Projection and replaying the whole Stream into it, so it ends up as if it had been built from the start. A new Projection is built the same way, through a consumer group of its own.
+_Avoid_: Replay (that is for Dead letters), reindex, resync
+
 **Operator**:
 A person running the system who inspects and replays Dead letters.
 _Avoid_: Admin, support user

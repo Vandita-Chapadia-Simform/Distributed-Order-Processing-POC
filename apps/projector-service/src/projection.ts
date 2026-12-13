@@ -1,5 +1,6 @@
 import {
   eventEnvelopeSchema,
+  type ReadModelStatus,
   orderPlacedPayloadSchema,
   type Actor,
   type EventEnvelope,
@@ -208,6 +209,8 @@ export interface RunningProjector {
   halted(): Error | undefined;
   /** How far behind the group is. */
   backlog(): Promise<GroupBacklog>;
+  /** Where this read model stands: running or halted, and how far behind. */
+  status(): Promise<ReadModelStatus>;
   /**
    * Empty the read model and replay the Stream into it from the start. Resolves once it is emptied and the group
    * is rewound; the replay carries on in the background (`backlog()` says when it is done). Recovers a halted projector.
@@ -265,14 +268,21 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
     },
     halted: () => halted,
     backlog: () => groupBacklog(redis, stream, group),
+    async status() {
+      const { lag, pending } = await groupBacklog(redis, stream, group);
+      return { name: model.name, group, state: halted ? 'halted' : 'running', reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0 };
+    },
     stop: stopConsumer,
     async rebuild() {
       if (rebuilding) throw new RebuildInProgressError(model.name);
       rebuilding = true;
       try {
         await stopConsumer();
-        await withTransaction(pool, (client) => client.query(`TRUNCATE ${model.tables.join(', ')}`));
+        // Rewind first, empty second. A crash between the two leaves full tables and a group at the start: the replay
+        // skips what it already applied and ends the same. The other order would leave empty tables and a group
+        // that resumes mid-history, with orders missing for good.
         await resetGroup(redis, stream, group, '0');
+        await withTransaction(pool, (client) => client.query(`TRUNCATE ${model.tables.join(', ')}`));
         launch();
       } finally {
         rebuilding = false;
