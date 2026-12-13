@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Place orders on order-service, read them back from projector-service, and find their emails in Mailpit.
-# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL / MAILPIT_URL override the defaults)
+# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL / MAILPIT_URL / RABBIT_API / RABBIT_VHOST override the defaults)
 cd "$(dirname "$0")/.." || exit 1
 ORDER_URL=${ORDER_URL:-http://localhost:3001}
 QUERY_URL=${QUERY_URL:-http://localhost:3002}
 MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
 RABBIT_API=${RABBIT_API:-http://localhost:15672/api}
+RABBIT_VHOST=${RABBIT_VHOST:-%2F} # the vhost of the stack under test: %2F is the default one, which is where `pnpm up` runs
 fail=0
 cmd() { BASE_URL=$1 ./scripts/api.sh "${@:2}" || fail=1; }
 
@@ -117,11 +118,11 @@ cmd "$QUERY_URL" GET "/orders/00000000-0000-4000-8000-000000000000" --name "unkn
 unreadable_id="unreadable-$(date +%s%N)"
 unreadable_body=$(jq -cn --arg id "$unreadable_id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
 published=$(jq -cn --arg p "$unreadable_body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
-  | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/%2F/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
+  | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/$RABBIT_VHOST/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
 if [ "$published" = true ]; then echo "PASS  unreadable command published to the commands exchange"; else echo "FAIL  unreadable command was not routed"; fail=1; fi
 dead=""
 for _ in $(seq 1 40); do
-  dead=$(curl -s -u guest:guest -X POST "$RABBIT_API/queues/%2F/inventory.commands.dlq/get" -H 'Content-Type: application/json' \
+  dead=$(curl -s -u guest:guest -X POST "$RABBIT_API/queues/$RABBIT_VHOST/inventory.commands.dlq/get" -H 'Content-Type: application/json' \
     -d '{"count":100,"ackmode":"ack_requeue_true","encoding":"auto"}' | jq -c --arg id "$unreadable_id" '[.[] | select(.payload | contains($id))][0] // empty')
   [ -n "$dead" ] && break
   sleep 0.25
