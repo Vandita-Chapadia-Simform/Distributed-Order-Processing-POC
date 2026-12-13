@@ -2,6 +2,26 @@
 
 Asynchronous order processing across small services, demonstrating RabbitMQ, BullMQ, CQRS, Redis Streams and Event Sourcing. Design: `docs/design/design.md`; vocabulary: `CONTEXT.md`; decisions: `docs/adr/`.
 
+## Tools and technology
+
+| Area | What is used | For |
+|---|---|---|
+| Runtime and language | Node.js 22, TypeScript 6 (strict, run with `tsx`) | all services and packages |
+| Monorepo | pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`) | one install, shared `@dop/*` packages |
+| HTTP | Fastify 5, `@fastify/swagger` and `@fastify/swagger-ui` | the service APIs, OpenAPI 3.1 documents and Swagger UI |
+| Validation and contracts | Zod 4 | request, response, event and message shapes in `packages/contracts`; the OpenAPI documents are generated from them |
+| Event store and read models | PostgreSQL 17 with plain `pg` and SQL migrations | the event-sourced Order aggregate, outbox, inbox, projections; one database and role per service |
+| Commands and replies | RabbitMQ 4 with `amqplib` | topic exchanges, TTL retry queues, dead letter queues |
+| Domain event fan-out | Redis 7 Streams (AOF on) with `ioredis` | consumer groups for the projector, `analytics` and notifications; replayable, never trimmed |
+| Background jobs | BullMQ 6 on Redis | `payment-deadline` and `send-email` jobs with attempts and backoff |
+| Email | nodemailer, Mailpit (SMTP 1025, UI 8025) | the mock mail provider |
+| Patterns | Event Sourcing, CQRS, transactional outbox, idempotent inbox, saga (orchestrated), retry and dead letter policy | see `docs/design/design.md` |
+| Testing | Vitest 5, integration tests against the real Compose infrastructure, end-to-end tests over HTTP | see Checks and Demo |
+| Quality | ESLint 10 with typescript-eslint, `tsc`, dependency-cruiser | `pnpm lint`, `pnpm typecheck`, `pnpm boundaries` |
+| Containers and CI | Docker and Docker Compose (profile `apps`), GitHub Actions | `pnpm up`; the `check` and `compose` jobs |
+| Scripting | bash, curl, jq | `scripts/` and `api-tests/`, the demo scenarios |
+| Project workflow | GitHub Issues and the `gh` CLI, Claude Code skills, hooks and a QA subagent in `.claude/` | tickets, pull requests, guarded git and lint-on-edit |
+
 ## Run
 
 Requires Node 22, pnpm and Docker.

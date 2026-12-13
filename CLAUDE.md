@@ -2,6 +2,10 @@
 
 Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v4, plain `pg`) showing RabbitMQ, BullMQ, CQRS, Redis Streams and Event Sourcing, each for its own job. Run and layout: `README.md`; design: `docs/design/design.md`; vocabulary: `CONTEXT.md` (use its terms: Dead letter, Replay, Operator, Order history; avoid "poison", "admin", and "audit log" for an Order's history).
 
+## Tools and technology
+
+Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`). Fastify 5 with `@fastify/swagger(-ui)`, Zod 4. PostgreSQL 17 (plain `pg`, SQL migrations), RabbitMQ 4 (`amqplib`), Redis 7 Streams and BullMQ 6 (`ioredis`), nodemailer with Mailpit. Vitest 5 (integration tests on the real Compose infrastructure; `e2e/` over HTTP), ESLint 10 with typescript-eslint, dependency-cruiser. Docker Compose (profile `apps`), GitHub Actions (`check`, `compose`), `gh` CLI, bash with curl and jq for `scripts/` and `api-tests/`. Claude Code skills, hooks and the `qa-api-tester` agent live in `.claude/`.
+
 ## Commands
 
 - `pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test`: all four must exit 0.
