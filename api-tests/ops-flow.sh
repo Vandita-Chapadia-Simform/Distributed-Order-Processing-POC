@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Inspect, replay and discard a dead letter through ops-api.
-# Run: ./api-tests/ops-flow.sh   (stack must be up; OPS_URL / RABBIT_API override the defaults)
+# Run: ./api-tests/ops-flow.sh   (stack must be up; OPS_URL / RABBIT_API / RABBIT_VHOST override the defaults)
 cd "$(dirname "$0")/.." || exit 1
 OPS_URL=${OPS_URL:-http://localhost:3006}
 RABBIT_API=${RABBIT_API:-http://localhost:15672/api}
+RABBIT_VHOST=${RABBIT_VHOST:-%2F} # the vhost of the stack under test: %2F is the default one, which is where `pnpm up` runs
 DLQ=inventory.commands.dlq
 OPERATOR=ops-flow-$(date +%s)
 fail=0
@@ -30,7 +31,7 @@ cmd GET "/dead-letters?queue=no.such.queue" --name "an unknown queue is 404" --s
 id="ops-$(date +%s%N)"
 body=$(jq -cn --arg id "$id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
 routed=$(jq -cn --arg p "$body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
-  | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/%2F/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
+  | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/$RABBIT_VHOST/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')
 if [ "$routed" = true ]; then echo "PASS  unreadable command published"; else echo "FAIL  unreadable command was not routed"; fail=1; fi
 if wait_parked "$id" 0; then echo "PASS  it reached the DLQ and is listed"; else echo "FAIL  $id never showed in $DLQ"; fail=1; fi
 item=$(curl -s "$OPS_URL/dead-letters?queue=$DLQ" | jq -c --arg id "$id" '[.deadLetters[] | select(.id == $id)][0]')
