@@ -2,11 +2,16 @@
 
 Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v4, plain `pg`) showing RabbitMQ, BullMQ, CQRS, Redis Streams and Event Sourcing, each for its own job. Run and layout: `README.md`; design: `docs/design/design.md`; vocabulary: `CONTEXT.md` (use its terms: Dead letter, Replay, Operator, Order history; avoid "poison", "admin", and "audit log" for an Order's history).
 
+## Tools and technology
+
+Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`). Fastify 5 with `@fastify/swagger(-ui)`, Zod 4. PostgreSQL 17 (plain `pg`, SQL migrations), RabbitMQ 4 (`amqplib`), Redis 7 Streams and BullMQ 6 (`ioredis`), nodemailer with Mailpit. Vitest 5 (integration tests on the real Compose infrastructure; `e2e/` over HTTP), ESLint 10 with typescript-eslint, dependency-cruiser. Docker Compose (profile `apps`), GitHub Actions (`check`, `compose`), `gh` CLI, bash with curl and jq for `scripts/` and `api-tests/`. Claude Code skills, hooks and the `qa-api-tester` agent live in `.claude/`.
+
 ## Commands
 
 - `pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test`: all four must exit 0.
 - `pnpm test:unit` skips integration tests. Integration tests need `pnpm infra:up` (Postgres 5433, Redis, RabbitMQ, Mailpit); the agent cannot use Docker, so the user starts it.
 - `pnpm up` builds and starts every service (Compose profile `apps`); ports 3001 order, 3002 projector, 3003 inventory, 3004 payment, 3005 notification, 3006 ops-api.
+- `pnpm test:e2e` drives a running stack over HTTP (`e2e/`); `scripts/demo/*.sh` are the demo scenarios (`run-all.sh`). Both want `PAYMENT_DEADLINE_MS=6000 TIMEOUT_REPLY_MS=12000 COMMIT_DELAY_MS=2000 pnpm up`.
 - `./api-tests/order-flow.sh`, `ops-flow.sh`, `rebuild-flow.sh`: end-to-end checks through `scripts/api.sh`.
 
 ## Architecture rules

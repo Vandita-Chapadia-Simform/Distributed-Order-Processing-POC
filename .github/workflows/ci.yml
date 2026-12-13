@@ -25,12 +25,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # the end-to-end tests are Vitest, run from the host against the published ports
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: docker compose -f infra/docker-compose.yml --profile apps up -d --build --wait
         env:
           RETRY_DELAYS_MS: 200,400,800 # short tiers so the flaky-payment order confirms quickly
           PAYMENT_DEADLINE_MS: 6000 # short deadline and late reply, so the timeout orders finish quickly
           TIMEOUT_REPLY_MS: 12000
-          EMAIL_BACKOFF_MS: 200 # short retry delays for a failed send; the provider-down path is covered by the integration tests
+          COMMIT_DELAY_MS: 2000 # holds an order in Paid, so the cancel-after-paid scenarios are not a race
+          EMAIL_BACKOFF_MS: 200 # short retry delays for a failed send, so the mail-provider-down scenario finishes quickly
       - run: ./scripts/check-infra.sh
       - run: curl -fsS localhost:3001/health
       - run: curl -fsS localhost:3002/health
@@ -41,5 +48,7 @@ jobs:
       - run: ./api-tests/order-flow.sh
       - run: ./api-tests/ops-flow.sh
       - run: ./api-tests/rebuild-flow.sh
+      - run: pnpm test:e2e
+      - run: ./scripts/demo/run-all.sh --with-mail
       - if: failure()
         run: docker compose -f infra/docker-compose.yml --profile apps logs
