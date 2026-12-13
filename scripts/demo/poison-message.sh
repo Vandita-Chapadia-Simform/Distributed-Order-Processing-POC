@@ -6,8 +6,13 @@ curl -fsS -m 3 "$OPS_URL/health" >/dev/null 2>&1 || { echo "ops-api is not up at
 OPERATOR=${OPERATOR:-demo-operator}
 DLQ=inventory.commands.dlq
 
+id=""
+# A failed run must not leave the dead letter behind for the next one.
+cleanup() { [ -z "$id" ] || curl -s -o /dev/null -X DELETE "$OPS_URL/dead-letters/$DLQ/$id" -H "X-Operator-Id: $OPERATOR"; }
+trap cleanup EXIT
+
 say "Publish a command of a type inventory-service does not know (ShipStock)"
-id="poison-$(date +%s%N)"
+id="demo-unreadable-$(date +%s%N)"
 body=$(jq -cn --arg id "$id" '{messageId: $id, schemaVersion: 1, type: "ShipStock"}')
 routed=$(jq -cn --arg p "$body" '{properties: {delivery_mode: 2, content_type: "application/json"}, routing_key: "inventory.reserve", payload_encoding: "string", payload: $p}' \
   | curl -s -u guest:guest -X POST "$RABBIT_API/exchanges/$RABBIT_VHOST/commands/publish" -H 'Content-Type: application/json' -d @- | jq -r '.routed // empty')

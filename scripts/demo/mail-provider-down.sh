@@ -8,9 +8,13 @@ MAIL_STOP=${MAIL_STOP:-docker compose -f infra/docker-compose.yml stop mailpit}
 MAIL_START=${MAIL_START:-docker compose -f infra/docker-compose.yml start mailpit}
 OPERATOR=${OPERATOR:-demo-operator}
 
-provider_up=1
-restore_provider() { [ $provider_up = 1 ] || { echo "(starting the mail provider again)"; $MAIL_START >/dev/null 2>&1; provider_up=1; }; }
-trap restore_provider EXIT
+provider_up=1; jobid=""
+# A failed run must leave things as it found them: the provider running, and no failed email job behind.
+cleanup() {
+  [ $provider_up = 1 ] || { echo "(starting the mail provider again)"; $MAIL_START >/dev/null 2>&1; provider_up=1; }
+  [ -z "$jobid" ] || curl -s -o /dev/null -X DELETE "$OPS_URL/dead-letters/send-email/$jobid" -H "X-Operator-Id: $OPERATOR"
+}
+trap cleanup EXIT
 
 say "Stop the mail provider"
 $MAIL_STOP >/dev/null 2>&1 && provider_up=0 || { echo "could not stop the mail provider with: $MAIL_STOP"; exit 1; }
@@ -33,9 +37,9 @@ jobid=$(jq -r .id <<<"$job")
 
 say "Start the mail provider again, and replay the job as an Operator"
 $MAIL_START >/dev/null 2>&1 && provider_up=1 || { bad "could not start the mail provider"; finish; }
-sleep 2
+for _ in $(seq 1 60); do curl -fsS -m 2 "$MAILPIT_URL/api/v1/info" >/dev/null 2>&1 && break; sleep 0.5; done # wait until it answers
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$OPS_URL/dead-letters/send-email/$jobid/replay" -H "X-Operator-Id: $OPERATOR")
-[ "$code" = 200 ] && pass "replayed through BullMQ (200)" || bad "replay answered $code"
+[ "$code" = 200 ] && { pass "replayed through BullMQ (200)"; jobid=""; } || bad "replay answered $code"
 
 say "The email arrives"
 mails=0

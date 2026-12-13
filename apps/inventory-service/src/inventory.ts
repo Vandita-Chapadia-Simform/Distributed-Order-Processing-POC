@@ -33,7 +33,8 @@ export interface InventoryOptions {
   relayPollMs?: number;
   /**
    * Hold every CommitStock this long before handling it (0 = no delay). A demo lever like payment's TIMEOUT_REPLY_MS:
-   * it keeps an order Paid for a moment, so a cancel after payment can be shown on purpose.
+   * it keeps an order Paid for a moment, so a cancel after payment can be shown on purpose. Commands are handled one at
+   * a time, so the hold delays every command queued behind the commit too: for demos and tests, never for load.
    */
   commitDelayMs?: number;
   onError?: (err: unknown) => void;

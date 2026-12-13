@@ -68,7 +68,8 @@ export async function waitForStatus(orderId: string, status: OrderStatus, timeou
       timeoutMs,
     );
   } catch (err) {
-    throw new Error(`${(err as Error).message} (last seen: ${seen})`, { cause: err });
+    const hint = status === 'Paid' && seen === 'Confirmed' ? ' The order confirmed without being seen Paid: start the stack with COMMIT_DELAY_MS=2000 (see README, "Demo").' : '';
+    throw new Error(`${(err as Error).message} (last seen: ${seen}).${hint}`, { cause: err });
   }
 }
 

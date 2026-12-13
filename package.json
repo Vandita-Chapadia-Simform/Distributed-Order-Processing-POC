@@ -13,7 +13,7 @@
     "up": "docker compose -f infra/docker-compose.yml --profile apps up -d --build --wait",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
-    "boundaries": "depcruise apps packages --config .dependency-cruiser.cjs",
+    "boundaries": "depcruise apps packages e2e --config .dependency-cruiser.cjs",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:unit": "vitest run --exclude \"**/*.int.test.ts\""
