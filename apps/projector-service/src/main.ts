@@ -5,7 +5,8 @@ import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { buildApp } from './app';
 import { projectorMigrations } from './migrations';
-import { startProjector } from './projection';
+import { analyticsModel } from './analytics';
+import { startProjector, summaryModel, type RunningProjector } from './projection';
 
 const config = loadConfig(
   z.object({
@@ -18,28 +19,31 @@ const config = loadConfig(
 
 const pool = createPool(config.DATABASE_URL);
 const redis = new Redis(config.REDIS_URL);
+const analyticsRedis = new Redis(config.REDIS_URL);
+
+function alert(err: unknown) {
+  console.error(err instanceof Error && err.name === 'GapError' ? `ALERT projector halted: ${err.message}` : 'projector error:', err);
+}
 
 const applied = await migrate(pool, projectorMigrations());
 if (applied.length > 0) console.log(`projector-service applied migrations: ${applied.join(', ')}`);
 
-const projector = await startProjector({
-  pool,
-  redis,
-  stream: ORDER_EVENTS_STREAM,
-  group: 'projector',
-  consumer: `projector-${process.pid}`,
-  onError: (err) => console.error('projector error:', err),
-});
-// A halted consumer (for example a gap) must not keep serving stale reads silently.
-projector.done.catch(() => process.exit(1));
+/** Each read model has its own consumer group and its own connection: blocking reads hold it. */
+const projectors: RunningProjector[] = [
+  await startProjector({ pool, redis, stream: ORDER_EVENTS_STREAM, group: 'projector', consumer: `projector-${process.pid}`, model: summaryModel, onError: alert }),
+  await startProjector({ pool, redis: analyticsRedis, stream: ORDER_EVENTS_STREAM, group: 'analytics', consumer: `analytics-${process.pid}`, model: analyticsModel, onError: alert }),
+];
 
-const app = buildApp({ serviceName: 'projector-service', pool });
+// A read model that halts (for example on a gap) keeps the process up: /health turns 503 and an Operator can rebuild it
+// with POST /admin/read-models/<name>/rebuild. Quietly serving stale reads is the thing to avoid, and the health check says so.
+const app = buildApp({ serviceName: 'projector-service', pool, projectors });
 
 const shutdown = async () => {
-  await projector.stop();
+  await Promise.all(projectors.map((p) => p.stop()));
   await app.close();
   await pool.end();
   redis.disconnect();
+  analyticsRedis.disconnect();
   process.exit(0);
 };
 process.on('SIGTERM', shutdown);

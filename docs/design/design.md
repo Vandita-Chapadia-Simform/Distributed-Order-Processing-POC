@@ -12,7 +12,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 | CQRS | Command side = `order-service`; query side = `projector-service` (read models + GET API) |
 | Saga | Orchestrated by `order-service`; reserve, charge, commit, confirm; one outstanding command per order |
 | RabbitMQ | Commands and replies; topic exchanges `commands` and `replies`; TTL retry tiers and DLQ per work queue |
-| Redis Streams | `orders.events`: domain events to consumer groups (`projector`, `notifications`, optional `analytics`); AOF on, never trimmed |
+| Redis Streams | `orders.events`: domain events to consumer groups (`projector`, `notifications`, optional `analytics`); AOF on (`appendfsync everysec`: a crash can lose about a second of writes), never trimmed |
 | BullMQ | `payment-deadline` (order-service, delayed 30s) and `send-email` (notification-service) |
 | Reliability | Outbox per service, inbox per consumer, at-least-once everywhere |
 | Stack | Node + TS, pnpm workspaces, Fastify, Zod, pg + Kysely + SQL migrations, amqplib, ioredis, BullMQ, Vitest + Testcontainers |
@@ -49,9 +49,11 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 ### projector-service (query side)
 - **Responsibility:** build read models and serve GETs.
 - **Owned data:** `projections` DB: `order_summary`, `order_timeline`, `projection_checkpoint(stream_id, last_version)`.
-- **Consumes:** Stream group `projector`. Updates read model and checkpoint in one transaction; skips duplicates, halts and alerts on gaps.
+- **Consumes:** Stream groups `projector` (order summary and timeline) and `analytics` (the second read model, `customer_stats`), each with its own checkpoint table. A read model and its checkpoint change in one transaction; duplicates are skipped. A gap in a stream's versions halts that read model: it logs `ALERT projector halted`, `/health` answers 503 with the reason, and nothing is projected past the gap. The process stays up so an Operator can rebuild.
 - **API:** `GET /orders/:id`, `GET /orders/:id/timeline`, `GET /orders` (summary list). If the projection has not caught up: `404` with `Retry-After`.
-- **Commands:** `projector-service rebuild` truncates read models and rewinds the group to `0`.
+- **Rebuild (as built):** `POST /admin/read-models/{summary|analytics}/rebuild`, not a CLI command: a separate process cannot stop the running consumer safely. In the service it stops the consumer, truncates the read model's tables and checkpoint, destroys and recreates the group at `0` (which also clears entries left pending, which would look like a gap), and restarts the consumer. It answers 202 once that is done; the replay continues in the background and `GET /admin/read-models` reports `lag`, `pending` and `caughtUp`. Reads answer 404 with `Retry-After` until the replay reaches them. A second rebuild of the same read model answers 409. Rebuilding one read model leaves the others and the Stream alone. The group is rewound before the tables are emptied, so a crash between the two leaves a replay that skips what it already applied, never empty tables under a group that resumes mid-history. One projector process is assumed: the "already rebuilding" guard and the consumer stop are per process, so a second replica would keep reading while the first rebuilds (it would then halt on the destroyed group).
+- **A new read model** is a new consumer group created at `0` with its own handler and tables (`analytics` is the example); it replays all history without touching the write side.
+- **API (added):** `GET /customers/:id/stats` (the `analytics` read model), `GET /admin/read-models`.
 
 ### ops-api
 - **Responsibility:** operator surface for dead letters. No database access.

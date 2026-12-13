@@ -22,7 +22,15 @@ describe('the OpenAPI catalogue', () => {
 
   it('documents every endpoint of the order, projector and ops services', () => {
     expect(operations(documentFor('order-service')).map((o) => o.key).sort()).toEqual(['GET /admin/orders/{id}/events', 'GET /health', 'POST /orders', 'POST /orders/{id}/cancel']);
-    expect(operations(documentFor('projector-service')).map((o) => o.key).sort()).toEqual(['GET /health', 'GET /orders/{id}', 'GET /orders/{id}/timeline']);
+    expect(operations(documentFor('projector-service')).map((o) => o.key).sort()).toEqual([
+      'GET /admin/read-models',
+      'GET /customers/{id}/stats',
+      'GET /health',
+      'GET /orders/{id}',
+      'GET /orders/{id}/timeline',
+      'POST /admin/read-models/{name}/rebuild',
+    ]);
+    expect(Object.keys((documentFor('projector-service').paths['/health']!.get as Rec).responses).sort()).toEqual(['200', '503']);
     expect(operations(documentFor('ops-api')).map((o) => o.key).sort()).toEqual([
       'DELETE /dead-letters/{queue}/{id}',
       'GET /audit',
