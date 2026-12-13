@@ -7,7 +7,7 @@ Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v
 - `pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test`: all four must exit 0.
 - `pnpm test:unit` skips integration tests. Integration tests need `pnpm infra:up` (Postgres 5433, Redis, RabbitMQ, Mailpit); the agent cannot use Docker, so the user starts it.
 - `pnpm up` builds and starts every service (Compose profile `apps`); ports 3001 order, 3002 projector, 3003 inventory, 3004 payment, 3005 notification, 3006 ops-api.
-- `./api-tests/order-flow.sh`, `./api-tests/ops-flow.sh`: end-to-end checks through `scripts/api.sh`.
+- `./api-tests/order-flow.sh`, `ops-flow.sh`, `rebuild-flow.sh`: end-to-end checks through `scripts/api.sh`.
 
 ## Architecture rules
 
@@ -15,6 +15,7 @@ Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v
 - Transports: RabbitMQ for commands and replies (retry tiers `<queue>.retry.1..3`, then `<queue>.dlq`), Redis Streams for domain events (`orders.events`), BullMQ for in-service jobs (`payment-deadline`, `send-email`). The outbox publishes atomically with the event store write; consumers are idempotent through an inbox.
 - Request, response and event shapes are Zod schemas in `packages/contracts`. Every HTTP route must also be described in `packages/docs/src/catalogue.ts`; each app's `docs.test.ts` fails otherwise. `registerDocs` goes first in `buildApp`.
 - Unreadable messages throw `NonRetryableError` (RabbitMQ) or `UnrecoverableError` (BullMQ) and go straight to the DLQ; use `parseMessage` for incoming messages.
+- Read models are rebuildable: a new read model is a new consumer group at `0` with its own checkpoint table (`ReadModel` in projector-service); a rebuild truncates its tables and resets the group. The Stream is never trimmed.
 - ops-api has no database: an Operator's replays and discards are recorded in the Redis Stream `ops.audit`, with the operator from `X-Operator-Id`.
 
 ## Working here

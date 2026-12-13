@@ -8,7 +8,9 @@ describe('projector-service API docs', () => {
     const app = buildApp({ serviceName: 'projector-service', pool: {} as Pool });
     await app.ready();
     expect(undocumentedRoutes(app, 'projector-service')).toEqual([]);
-    expect(Object.keys((await app.inject({ method: 'GET', url: '/openapi.json' })).json().paths)).toContain('/orders/{id}/timeline');
+    const paths = Object.keys((await app.inject({ method: 'GET', url: '/openapi.json' })).json().paths);
+    expect(paths).toContain('/orders/{id}/timeline');
+    expect(paths).toContain('/admin/read-models/{name}/rebuild');
     expect((await app.inject({ method: 'GET', url: '/docs' })).statusCode).toBe(200);
     await app.close();
   });

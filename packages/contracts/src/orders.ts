@@ -142,3 +142,33 @@ export type OrderTimeline = z.infer<typeof orderTimelineSchema>;
 /** The raw event stream of one Order, as stored (admin audit view). */
 export const orderEventsResponseSchema = z.object({ orderId: z.uuid(), events: z.array(eventEnvelopeSchema).min(1) });
 export type OrderEventsResponse = z.infer<typeof orderEventsResponseSchema>;
+
+/** A second read model, built from the same Stream by its own consumer group: what one customer has ordered. */
+export const customerStatsSchema = z.object({
+  customerId: z.string().min(1),
+  ordersPlaced: z.number().int().nonnegative(),
+  totalPlacedCents: z.number().int().nonnegative(),
+});
+export type CustomerStats = z.infer<typeof customerStatsSchema>;
+
+/** One read model and its consumer group: where it is, and whether it stopped. */
+export const readModelStatusSchema = z.object({
+  name: z.string().min(1),
+  group: z.string().min(1),
+  /** `halted`: it found a gap in a stream and stopped; a rebuild replays it from the start. */
+  state: z.enum(['running', 'halted']),
+  reason: z.string().nullable(),
+  /** Stream entries not given to the group yet. */
+  lag: z.number().int().nonnegative(),
+  /** Entries given and not acknowledged yet. */
+  pending: z.number().int().nonnegative(),
+  caughtUp: z.boolean(),
+});
+export type ReadModelStatus = z.infer<typeof readModelStatusSchema>;
+
+export const readModelsResponseSchema = z.object({ readModels: z.array(readModelStatusSchema) });
+export type ReadModelsResponse = z.infer<typeof readModelsResponseSchema>;
+
+/** A rebuild has emptied the read model and rewound its group; it is replaying the Stream from the start. */
+export const rebuildResponseSchema = z.object({ name: z.string().min(1), group: z.string().min(1), status: z.literal('rebuilding') });
+export type RebuildResponse = z.infer<typeof rebuildResponseSchema>;

@@ -40,5 +40,6 @@ jobs:
       - run: curl -fsS localhost:3006/health
       - run: ./api-tests/order-flow.sh
       - run: ./api-tests/ops-flow.sh
+      - run: ./api-tests/rebuild-flow.sh
       - if: failure()
         run: docker compose -f infra/docker-compose.yml --profile apps logs

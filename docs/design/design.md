@@ -49,9 +49,11 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 ### projector-service (query side)
 - **Responsibility:** build read models and serve GETs.
 - **Owned data:** `projections` DB: `order_summary`, `order_timeline`, `projection_checkpoint(stream_id, last_version)`.
-- **Consumes:** Stream group `projector`. Updates read model and checkpoint in one transaction; skips duplicates, halts and alerts on gaps.
+- **Consumes:** Stream groups `projector` (order summary and timeline) and `analytics` (the second read model, `customer_stats`), each with its own checkpoint table. A read model and its checkpoint change in one transaction; duplicates are skipped. A gap in a stream's versions halts that read model: it logs `ALERT projector halted`, `/health` answers 503 with the reason, and nothing is projected past the gap. The process stays up so an Operator can rebuild.
 - **API:** `GET /orders/:id`, `GET /orders/:id/timeline`, `GET /orders` (summary list). If the projection has not caught up: `404` with `Retry-After`.
-- **Commands:** `projector-service rebuild` truncates read models and rewinds the group to `0`.
+- **Rebuild (as built):** `POST /admin/read-models/{summary|analytics}/rebuild`, not a CLI command: a separate process cannot stop the running consumer safely. In the service it stops the consumer, truncates the read model's tables and checkpoint, destroys and recreates the group at `0` (which also clears entries left pending, which would look like a gap), and restarts the consumer. It answers 202 once that is done; the replay continues in the background and `GET /admin/read-models` reports `lag`, `pending` and `caughtUp`. Reads answer 404 with `Retry-After` until the replay reaches them. A second rebuild of the same read model answers 409. Rebuilding one read model leaves the others and the Stream alone.
+- **A new read model** is a new consumer group created at `0` with its own handler and tables (`analytics` is the example); it replays all history without touching the write side.
+- **API (added):** `GET /customers/:id/stats` (the `analytics` read model), `GET /admin/read-models`.
 
 ### ops-api
 - **Responsibility:** operator surface for dead letters. No database access.

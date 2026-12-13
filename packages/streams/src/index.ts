@@ -30,6 +30,39 @@ export async function ensureGroup(redis: Redis, stream: string, group: string, f
   }
 }
 
+/**
+ * Rewind a group to `from`, forgetting what it had read and anything left pending (a pending entry of a version
+ * the rebuilt read model has not reached would look like a gap). The stream and the other groups are untouched.
+ * Stop the group's consumers first: a consumer reading a destroyed group fails.
+ */
+export async function resetGroup(redis: Redis, stream: string, group: string, from = '0'): Promise<void> {
+  await redis.xgroup('DESTROY', stream, group);
+  await redis.xgroup('CREATE', stream, group, from, 'MKSTREAM');
+}
+
+export interface GroupBacklog {
+  /** Entries the group has not been given yet. */
+  lag: number;
+  /** Entries it was given and has not acknowledged. */
+  pending: number;
+}
+
+/** How far behind a group is: caught up means `{ lag: 0, pending: 0 }`. A group that does not exist owes nothing. */
+export async function groupBacklog(redis: Redis, stream: string, group: string): Promise<GroupBacklog> {
+  let groups: unknown[][];
+  try {
+    groups = (await redis.xinfo('GROUPS', stream)) as unknown[][];
+  } catch (err) {
+    if (String((err as Error).message).includes('no such key')) return { lag: 0, pending: 0 };
+    throw err;
+  }
+  const info = groups.map((flat) => Object.fromEntries(Array.from({ length: flat.length / 2 }, (_, i) => [String(flat[i * 2]), flat[i * 2 + 1]]))).find((g) => g.name === group);
+  if (!info) return { lag: 0, pending: 0 };
+  // Redis cannot say how far behind a group is after entries were deleted from the stream (lag is null): count them.
+  const lag = info.lag === null ? (await redis.xrange(stream, `(${String(info['last-delivered-id'])}`, '+')).length : Number(info.lag);
+  return { lag, pending: Number(info.pending) };
+}
+
 /** A handler throws this to stop the consumer (for example on a gap that needs an operator). */
 export class HaltConsumer extends Error {
   constructor(message: string) {

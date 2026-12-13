@@ -16,6 +16,7 @@ curl localhost:3004/health   # payment-service (mock provider)
 curl localhost:3005/health   # notification-service (emails through BullMQ to Mailpit)
 curl localhost:3006/health   # ops-api (inspect, replay and discard dead letters)
 ./api-tests/order-flow.sh    # place orders, follow them to their end, find their emails in Mailpit
+./api-tests/rebuild-flow.sh  # rebuild the read models from the Stream and check they come back the same
 ./api-tests/ops-flow.sh      # park a dead letter, replay it to the limit of 5, discard it, read the audit log
 pnpm infra:down   # stop everything
 ```
@@ -61,6 +62,8 @@ curl localhost:3006/stats; curl localhost:3006/audit
 A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes.
 
 Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`POST localhost:3006/dead-letters/send-email/<job id>/replay` with an `X-Operator-Id` header, see Dead letters above) to deliver the email.
+
+Read models: projector-service builds two from the `orders.events` Stream, each through its own consumer group: the order summary and timeline (`projector`) and per-customer totals (`analytics`, `GET :3002/customers/:id/stats`). `POST :3002/admin/read-models/summary/rebuild` (or `analytics`) empties one, rewinds its group to the start and replays all history; `GET :3002/admin/read-models` shows each group's `lag` and whether it is `caughtUp`. A gap in a stream's versions halts the read model: the log says `ALERT projector halted` and `/health` answers 503 until an Operator rebuilds. The Stream is never trimmed and Redis runs with AOF, so history survives a restart.
 
 After placing an order: `GET :3002/orders/:id` (summary), `GET :3002/orders/:id/timeline` (every step with who and when), `GET :3001/admin/orders/:id/events` (raw event stream).
 

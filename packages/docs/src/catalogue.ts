@@ -3,12 +3,16 @@ import {
   cancelOrderRequestSchema,
   cancelOrderResponseSchema,
   deadLettersResponseSchema,
+  customerStatsSchema,
+  haltedHealthResponseSchema,
   healthResponseSchema,
   orderEventsResponseSchema,
   orderSummarySchema,
   orderTimelineSchema,
   placeOrderRequestSchema,
   placeOrderResponseSchema,
+  readModelsResponseSchema,
+  rebuildResponseSchema,
   replayResponseSchema,
   statsResponseSchema,
 } from '@dop/contracts';
@@ -102,6 +106,12 @@ const orderPaths = {
 
 const notVisible = { ...error('Not visible (yet): the read model may be catching up, so retry shortly'), headers: { 'Retry-After': { schema: { type: 'integer' }, description: 'Seconds to wait' } } };
 
+const projectorHealth = {
+  ...healthOperation,
+  description: 'Answers 200 while the read models run, and 503 when one halted (a gap in a stream of versions): it needs an Operator, who can rebuild it.',
+  responses: { '200': reply('The service and its read models are up', healthResponseSchema), '503': reply('A read model halted; `reason` says which and why', haltedHealthResponseSchema) },
+};
+
 const projectorPaths = {
   '/orders/{id}': {
     get: {
@@ -110,6 +120,32 @@ const projectorPaths = {
       tags: ['orders'],
       parameters: [idPath('The order')],
       responses: { '200': reply('The order summary', orderSummarySchema), '400': error('The id is not a uuid'), '404': notVisible },
+    },
+  },
+  '/customers/{id}/stats': {
+    get: {
+      summary: 'Read what a customer has ordered',
+      description: 'The second read model, built by its own consumer group (`analytics`) from the same Stream: how many orders a customer placed and for how much.',
+      tags: ['customers'],
+      parameters: [{ name: 'id', in: 'path', required: true, description: 'The customer id, as sent in X-Customer-Id', schema: { type: 'string' } }],
+      responses: { '200': reply('The totals', customerStatsSchema), '404': error('No order of this customer has been seen') },
+    },
+  },
+  '/admin/read-models': {
+    get: {
+      summary: 'List the read models',
+      description: 'Each read model with its consumer group, whether it runs or halted, and how far behind the Stream it is. `caughtUp` is true when it has nothing left to read or acknowledge.',
+      tags: ['admin'],
+      responses: { '200': reply('The read models', readModelsResponseSchema) },
+    },
+  },
+  '/admin/read-models/{name}/rebuild': {
+    post: {
+      summary: 'Rebuild a read model from the start of the Stream',
+      description: 'Empties the read model and its checkpoint, rewinds its consumer group to the first entry and replays all history into it. Answers once it is emptied and rewound; reads see 404 (retry shortly) until the replay reaches them, and `GET /admin/read-models` says when it is caught up. It also recovers a halted read model. The Stream and the other read models are untouched.',
+      tags: ['admin'],
+      parameters: [{ name: 'name', in: 'path', required: true, description: 'summary or analytics', schema: { type: 'string', enum: ['summary', 'analytics'] } }],
+      responses: { '202': reply('Emptied and rewound; replaying', rebuildResponseSchema), '404': error('No such read model (`unknown_read_model`)'), '409': error('It is already being rebuilt (`rebuild_in_progress`)') },
     },
   },
   '/orders/{id}/timeline': {
@@ -222,7 +258,7 @@ export function documentFor(service: ServiceName): OpenApiDocument {
   return {
     openapi: '3.1.0',
     info: { title: `${service} (Distributed Order Processing POC)`, version: '0.0.0', description: descriptions[service] },
-    paths: { '/health': { get: healthOperation }, ...pathsOf[service] },
+    paths: { '/health': { get: service === 'projector-service' ? projectorHealth : healthOperation }, ...pathsOf[service] },
     components: { schemas: { Error: errorSchema } },
   };
 }

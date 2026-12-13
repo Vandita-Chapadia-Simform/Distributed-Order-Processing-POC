@@ -7,8 +7,8 @@ import {
   type OrderTimeline,
   type TimelineEntry,
 } from '@dop/contracts';
-import { withTransaction, type Pool } from '@dop/db';
-import { consume, ensureGroup, HaltConsumer } from '@dop/streams';
+import { withTransaction, type Pool, type PoolClient } from '@dop/db';
+import { consume, ensureGroup, groupBacklog, HaltConsumer, resetGroup, type GroupBacklog } from '@dop/streams';
 import type { Redis } from 'ioredis';
 
 /** Move the summary to `to` only if it is in `from`; any other status stays, and the version always advances. */
@@ -99,23 +99,33 @@ export function toSummary(r: SummaryRow): OrderSummary {
 }
 
 /**
- * Apply an event to the read model and the stream's checkpoint in ONE transaction.
- * Already-applied versions are skipped; a missing version throws GapError.
+ * Run `apply` and move the stream's checkpoint in `checkpointTable` in ONE transaction. A version already applied
+ * is skipped ('duplicate'); a missing version throws GapError, so a read model never skips an event.
  */
-export async function handleEvent(pool: Pool, event: EventEnvelope): Promise<'applied' | 'duplicate'> {
+export async function withCheckpoint(
+  pool: Pool,
+  checkpointTable: string,
+  event: EventEnvelope,
+  apply: (client: PoolClient) => Promise<void>,
+): Promise<'applied' | 'duplicate'> {
   return withTransaction(pool, async (client) => {
-    await client.query(
-      'INSERT INTO projection_checkpoint (stream_id, last_version) VALUES ($1, 0) ON CONFLICT (stream_id) DO NOTHING',
-      [event.streamId],
-    );
-    const { rows } = await client.query<{ last_version: number }>(
-      'SELECT last_version FROM projection_checkpoint WHERE stream_id = $1 FOR UPDATE',
-      [event.streamId],
-    );
+    await client.query(`INSERT INTO ${checkpointTable} (stream_id, last_version) VALUES ($1, 0) ON CONFLICT (stream_id) DO NOTHING`, [event.streamId]);
+    const { rows } = await client.query<{ last_version: number }>(`SELECT last_version FROM ${checkpointTable} WHERE stream_id = $1 FOR UPDATE`, [event.streamId]);
     const last = rows[0]!.last_version;
     if (event.version <= last) return 'duplicate';
     if (event.version > last + 1) throw new GapError(event.streamId, last + 1, event.version);
+    await apply(client);
+    await client.query(`UPDATE ${checkpointTable} SET last_version = $2 WHERE stream_id = $1`, [event.streamId, event.version]);
+    return 'applied';
+  });
+}
 
+/**
+ * Apply an event to the order summary, the timeline and the checkpoint in ONE transaction.
+ * Already-applied versions are skipped; a missing version throws GapError.
+ */
+export async function handleEvent(pool: Pool, event: EventEnvelope): Promise<'applied' | 'duplicate'> {
+  return withCheckpoint(pool, 'projection_checkpoint', event, async (client) => {
     const existing = await client.query<SummaryRow>('SELECT * FROM order_summary WHERE order_id = $1', [event.streamId]);
     const next = applyEvent(existing.rows[0] ? toSummary(existing.rows[0]) : null, event);
     if (next) {
@@ -130,10 +140,23 @@ export async function handleEvent(pool: Pool, event: EventEnvelope): Promise<'ap
       'INSERT INTO order_timeline (stream_id, version, type, actor, occurred_at, payload) VALUES ($1, $2, $3, $4, $5, $6)',
       [event.streamId, event.version, event.type, JSON.stringify(event.actor), event.occurredAt, JSON.stringify(event.payload ?? null)],
     );
-    await client.query('UPDATE projection_checkpoint SET last_version = $2 WHERE stream_id = $1', [event.streamId, event.version]);
-    return 'applied';
   });
 }
+
+/** A read model: the tables a rebuild empties, and how one event is folded into them. */
+export interface ReadModel {
+  name: string;
+  /** Emptied by a rebuild: the read model's tables and its checkpoint. */
+  tables: string[];
+  handle(pool: Pool, event: EventEnvelope): Promise<'applied' | 'duplicate'>;
+}
+
+/** The order summary and timeline behind `GET /orders/:id`. */
+export const summaryModel: ReadModel = {
+  name: 'summary',
+  tables: ['order_summary', 'order_timeline', 'projection_checkpoint'],
+  handle: handleEvent,
+};
 
 interface TimelineRow {
   version: number;
@@ -160,41 +183,100 @@ export interface ProjectorOptions {
   stream: string;
   group: string;
   consumer: string;
+  /** What to build; defaults to the order summary and timeline. */
+  model?: ReadModel;
   blockMs?: number;
   retryDelayMs?: number;
   onError?: (err: unknown) => void;
 }
 
+/** A rebuild was asked for while another one of the same read model was running. */
+export class RebuildInProgressError extends Error {
+  constructor(name: string) {
+    super(`The ${name} read model is already being rebuilt`);
+    this.name = 'RebuildInProgressError';
+  }
+}
+
 export interface RunningProjector {
+  name: string;
+  group: string;
   stop(): Promise<void>;
-  /** Settles if the consumer halts (for example on a gap). */
-  done: Promise<void>;
+  /** Settles when the current consumer halts (for example on a gap); replaced by a rebuild. */
+  readonly done: Promise<void>;
+  /** Why the consumer halted, if it did. */
+  halted(): Error | undefined;
+  /** How far behind the group is. */
+  backlog(): Promise<GroupBacklog>;
+  /**
+   * Empty the read model and replay the Stream into it from the start. Resolves once it is emptied and the group
+   * is rewound; the replay carries on in the background (`backlog()` says when it is done). Recovers a halted projector.
+   */
+  rebuild(): Promise<void>;
 }
 
 /** Join the consumer group at the start of the stream and project every event. */
 export async function startProjector(opts: ProjectorOptions): Promise<RunningProjector> {
   const { pool, redis, stream, group, consumer, blockMs, retryDelayMs, onError } = opts;
+  const model = opts.model ?? summaryModel;
+  // A new group starts at the first entry, so a read model added later replays all history.
   await ensureGroup(redis, stream, group, '0');
-  const abort = new AbortController();
-  const done = consume<unknown>({
-    redis,
-    stream,
-    group,
-    consumer,
-    signal: abort.signal,
-    blockMs,
-    retryDelayMs,
-    onError,
-    handler: async (raw) => {
-      await handleEvent(pool, eventEnvelopeSchema.parse(raw));
-    },
-  });
-  done.catch((err) => onError?.(err));
+
+  let abort = new AbortController();
+  let done: Promise<void>;
+  let halted: Error | undefined;
+  let rebuilding = false;
+
+  const launch = () => {
+    abort = new AbortController();
+    halted = undefined;
+    const run = consume<unknown>({
+      redis,
+      stream,
+      group,
+      consumer,
+      signal: abort.signal,
+      blockMs,
+      retryDelayMs,
+      onError,
+      handler: async (raw) => {
+        await model.handle(pool, eventEnvelopeSchema.parse(raw));
+      },
+    });
+    done = run;
+    run.catch((err: unknown) => {
+      if (done !== run) return; // an old consumer that a rebuild replaced
+      halted = err instanceof Error ? err : new Error(String(err));
+      onError?.(err);
+    });
+  };
+  launch();
+
+  const stopConsumer = async () => {
+    abort.abort();
+    await done.catch(() => undefined);
+  };
+
   return {
-    done,
-    async stop() {
-      abort.abort();
-      await done.catch(() => undefined);
+    name: model.name,
+    group,
+    get done() {
+      return done;
+    },
+    halted: () => halted,
+    backlog: () => groupBacklog(redis, stream, group),
+    stop: stopConsumer,
+    async rebuild() {
+      if (rebuilding) throw new RebuildInProgressError(model.name);
+      rebuilding = true;
+      try {
+        await stopConsumer();
+        await withTransaction(pool, (client) => client.query(`TRUNCATE ${model.tables.join(', ')}`));
+        await resetGroup(redis, stream, group, '0');
+        launch();
+      } finally {
+        rebuilding = false;
+      }
     },
   };
 }
