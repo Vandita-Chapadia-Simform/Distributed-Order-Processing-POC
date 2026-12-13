@@ -31,6 +31,11 @@ export interface InventoryOptions {
   rabbit: Rabbit;
   topology: SystemTopology;
   relayPollMs?: number;
+  /**
+   * Hold every CommitStock this long before handling it (0 = no delay). A demo lever like payment's TIMEOUT_REPLY_MS:
+   * it keeps an order Paid for a moment, so a cancel after payment can be shown on purpose.
+   */
+  commitDelayMs?: number;
   onError?: (err: unknown) => void;
   /** The broker connection or the commands consumer is gone: the service cannot work until restarted. */
   onLost?: (err: Error) => void;
@@ -41,7 +46,7 @@ export interface RunningInventory {
 }
 
 /** Wire the service: declare the topology, consume reserve commands, relay replies. */
-export async function startInventory({ pool, rabbit, topology, relayPollMs = 200, onError, onLost }: InventoryOptions): Promise<RunningInventory> {
+export async function startInventory({ pool, rabbit, topology, relayPollMs = 200, commitDelayMs = 0, onError, onLost }: InventoryOptions): Promise<RunningInventory> {
   await declareTopology(rabbit.channel, topology.spec);
 
   // Exactly one relay per service: a second instance would break per-stream ordering.
@@ -61,6 +66,7 @@ export async function startInventory({ pool, rabbit, topology, relayPollMs = 200
     onCancel: () => onLost?.(new Error(`RabbitMQ cancelled the consumer of ${topology.queues.inventoryCommands}`)),
     handler: async (raw) => {
       const command = parseMessage(commandSchema, raw);
+      if (command.type === 'CommitStock' && commitDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, commitDelayMs));
       await processOnce(pool, 'inventory-service', command.messageId, (client) => handle(client, command));
     },
   });

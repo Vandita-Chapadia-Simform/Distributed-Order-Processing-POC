@@ -36,6 +36,29 @@ Every service serves Swagger UI at `/docs` (for example `localhost:3001/docs`) a
 
 Shared code lives in `packages/`: `contracts` (schemas, events, glossary types), `config`, `db` (pool and SQL migrations), `outbox`, `messaging` (RabbitMQ topology, retry and DLQ consumer, inbox), `streams` (Redis Streams), `docs` (OpenAPI) and `testing`.
 
+## Demo
+
+One command starts everything (Docker required): `pnpm up` builds the services and starts them with the infrastructure, waiting until each is healthy. `pnpm infra:down` stops it. Every scenario can then be reproduced with a script that narrates what it does, prints the order's history and checks the outcome:
+
+| Script (`scripts/demo/`) | What it shows |
+|---|---|
+| `decline.sh` | the payment is declined: stock released, order `PaymentFailed` |
+| `out-of-stock.sh` | `SKU-SOLDOUT` is rejected before any payment |
+| `timeout-late-refund.sh` | the provider answers after the deadline: order `Expired`, late payment refunded |
+| `cancel-after-paid.sh` | cancel after payment: refund, then release of the committed stock |
+| `mail-provider-down.sh` | Mailpit stopped: the order still confirms, the email job ends as a dead letter, then an Operator replays it (stops and starts Mailpit with Docker Compose) |
+| `poison-message.sh` | an unreadable command goes straight to the DLQ; an Operator finds it in ops-api and discards it |
+
+`./scripts/demo/run-all.sh` runs them in turn (`--with-mail` adds the mail scenario). Two settings make the demo quick and the cancel easy; both are environment variables of `pnpm up`:
+
+```bash
+PAYMENT_DEADLINE_MS=6000 TIMEOUT_REPLY_MS=12000 COMMIT_DELAY_MS=2000 pnpm up
+```
+
+`COMMIT_DELAY_MS` holds each stock commit for that long, so an order stays `Paid` for a moment (a demo lever, 0 by default); without it `cancel-after-paid.sh` still works most of the time but is a race, and exits 2 with a hint when the order confirmed first. The payment deadline must be shorter than the provider's late reply (`PAYMENT_DEADLINE_MS` < `TIMEOUT_REPLY_MS`), which is already so by default (30 and 45 seconds).
+
+The same scenarios run as tests: `pnpm test:e2e` drives the running stack over HTTP and checks the happy path, payment decline, out of stock, timeout with late refund and cancel after paid. They are deterministic because the outcome is chosen, not hoped for: `simulate` picks how the charge ends and the seeded SKUs pick the stock. Set `ORDER_URL` and `QUERY_URL` to point at another stack.
+
 Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DATABASE_URL` and `REDIS_URL` set (see `infra/docker-compose.yml` for the values), for example `pnpm --filter @dop/order-service dev`.
 
 | Infra | Address |
@@ -77,7 +100,7 @@ Changing `RETRY_DELAYS_MS` after the queues exist makes startup fail with `PRECO
 pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test
 ```
 
-Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL`, `TEST_INVENTORY_DATABASE_URL`, `TEST_PAYMENTS_DATABASE_URL`, `TEST_NOTIFICATIONS_DATABASE_URL`, `TEST_REDIS_URL`, `TEST_RABBIT_URL` and `TEST_MAILPIT_SMTP_HOST` / `TEST_MAILPIT_SMTP_PORT` / `TEST_MAILPIT_API_URL`. Tests use their own prefixed exchanges and queues.
+Integration tests run against the real Postgres and Redis from Compose (`pnpm infra:up`), each file in its own schema or stream. `pnpm test:unit` skips them. The end-to-end tests need the whole stack and run with `pnpm test:e2e`, not `pnpm test`. Override the URLs with `TEST_ORDERS_DATABASE_URL`, `TEST_PROJECTIONS_DATABASE_URL`, `TEST_INVENTORY_DATABASE_URL`, `TEST_PAYMENTS_DATABASE_URL`, `TEST_NOTIFICATIONS_DATABASE_URL`, `TEST_REDIS_URL`, `TEST_RABBIT_URL` and `TEST_MAILPIT_SMTP_HOST` / `TEST_MAILPIT_SMTP_PORT` / `TEST_MAILPIT_API_URL`. Tests use their own prefixed exchanges and queues.
 
 ```bash
 ./scripts/check-infra.sh   # each database reachable only by its own role (needs infra up)

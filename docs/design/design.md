@@ -441,7 +441,7 @@ CONTEXT.md
 - payment deadline job fire and no-op cases
 - ops-api list, replay (cap), discard
 
-**End-to-end (compose, driven over HTTP):** five scenarios only: happy path; payment decline; out of stock; timeout with late refund; cancel after paid.
+**End-to-end (compose, driven over HTTP):** five scenarios only: happy path; payment decline; out of stock; timeout with late refund; cancel after paid (`e2e/`, `pnpm test:e2e`). Deterministic through `simulate` modes and seeded SKUs; cancel after paid also uses `COMMIT_DELAY_MS` on inventory-service, a demo lever that holds each commit so the order stays `Paid` for a moment instead of racing the cancel.
 
 Manual acceptance: the scripts in `scripts/demo/`.
 

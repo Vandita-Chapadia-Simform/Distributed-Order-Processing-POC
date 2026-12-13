@@ -13,6 +13,8 @@ const config = loadConfig(
     DATABASE_URL: z.string().min(1),
     AMQP_URL: z.string().min(1),
     RETRY_DELAYS_MS: z.string().optional(),
+    /** Demo lever: hold each CommitStock this long, so an order stays Paid and can be cancelled there. */
+    COMMIT_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
   }),
 );
 
@@ -30,6 +32,7 @@ const inventory = await startInventory({
   pool,
   rabbit: await connectRabbit(config.AMQP_URL, { onLost: exitOnLostBroker }),
   topology: systemTopology({ retryDelaysMs: parseRetryDelays(config.RETRY_DELAYS_MS) }),
+  commitDelayMs: config.COMMIT_DELAY_MS,
   onError: (err) => console.error('outbox relay error:', err),
   onLost: exitOnLostBroker,
 });

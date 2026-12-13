@@ -15,6 +15,7 @@
     "typecheck": "pnpm -r typecheck",
     "boundaries": "depcruise apps packages --config .dependency-cruiser.cjs",
     "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:unit": "vitest run --exclude \"**/*.int.test.ts\""
   },
   "devDependencies": {
