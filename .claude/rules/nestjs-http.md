@@ -1,0 +1,46 @@
+---
+paths:
+  - "apps/*/src/app.ts"
+  - "apps/*/src/main.ts"
+  - "apps/*/src/app.module.ts"
+  - "apps/*/src/*.controller.ts"
+  - "apps/*/src/tokens.ts"
+  - "apps/*/src/lifecycle.ts"
+  - "packages/http/**"
+  - "packages/docs/src/index.ts"
+---
+
+# HTTP layer (Fastify to NestJS migration)
+
+The HTTP layer is moving from Fastify to NestJS on the Express adapter, one service at a time. Plan and compatibility matrix: `docs/design/nestjs-migration.md`; decision: `docs/adr/0006-nestjs-for-http-layer.md`. Until step 8 of the plan, both stacks are present: a service is either fully Fastify or fully Nest.
+
+## Parity is the contract
+
+Fastify's current responses are the contract: status, body with its key order, and `Content-Type`. A Nest route matches them exactly, and the characterization tests from plan step 0 prove it. If a difference cannot be removed, add it to plan section 3.3 and get the user's sign-off before the service moves.
+
+## Injection
+
+- Every provider has a `Symbol` token in `tokens.ts` and every constructor parameter has `@Inject(TOKEN)`. `tsx` and Vitest emit no `design:paramtypes`, so injecting by class type gives you `undefined` without any error.
+- Providers wrap the existing use cases and runtimes through `useFactory` or `useValue`. The functions they wrap (`createPlaceOrder`, `startOrderRuntime`, consumers, relays, BullMQ workers) stay as they are.
+- `buildApp(options)` remains the test entry point and still accepts fakes for the use cases.
+- Decorators need `experimentalDecorators` and nothing more. Leave `emitDecoratorMetadata` off, and keep `tsx` and Vitest as the toolchain: no swc and no `nest build`.
+
+## Controllers
+
+Controllers stay thin: parse the request with the Zod schema from `@dop/contracts` through `ZodValidationPipe`, set headers, and map results to status codes. Business decisions stay in the use case. Validation errors keep the shape `{ error: 'invalid_request', issues }`.
+
+## Shutdown order
+
+Each service keeps today's shutdown order (plan section 2.4):
+
+- Background work that stops before HTTP (runtime, projectors, notifier, worker, queue) goes in `onModuleDestroy`.
+- Resources that close after HTTP (pool, Redis) go in `onApplicationShutdown`.
+- ops-api closes HTTP first, so all of its cleanup goes in `onApplicationShutdown`.
+
+`main.ts` calls `enableShutdownHooks()` and lets `app.close()` run the hooks. It does not call `process.exit`.
+
+## Shared pieces
+
+- `configureHttp(app)` holds the shared HTTP setup: JSON parsing (an empty body becomes `{}`, malformed JSON gets Fastify's 400), `HttpErrorFilter` and `disable('x-powered-by')`. Every Nest service calls it.
+- Every route is listed in `packages/docs/src/catalogue.ts`.
+- For Nest services, `undocumentedRoutes` reads the controller metadata (`PATH_METADATA`, `METHOD_METADATA`).
