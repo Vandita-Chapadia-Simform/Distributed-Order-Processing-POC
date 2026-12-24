@@ -1,9 +1,12 @@
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
+import type { INestApplication } from '@nestjs/common';
 import type { FastifyInstance } from 'fastify';
 import { documentFor, type ServiceName } from './catalogue';
+import { nestRoutes } from './nest';
 
 export { documentFor, SERVICES, type OpenApiDocument, type ServiceName } from './catalogue';
+export { setupDocs } from './nest';
 
 const seen = new WeakMap<FastifyInstance, string[]>();
 
@@ -32,10 +35,16 @@ export function registerDocs(app: FastifyInstance, service: ServiceName): void {
   void app.register(swaggerUi, { routePrefix: '/docs', uiConfig: { docExpansion: 'list' } });
 }
 
-/** The routes a service registered that its OpenAPI document does not describe; empty when the docs are complete. */
-export function undocumentedRoutes(app: FastifyInstance, service: ServiceName): string[] {
+const isNest = (app: FastifyInstance | INestApplication): app is INestApplication => 'getHttpAdapter' in app;
+
+/**
+ * The routes a service registered that its OpenAPI document does not describe; empty when the docs are complete.
+ * Works for a Fastify app (call `registerDocs` first) and for a Nest app (its controllers' routes).
+ */
+export function undocumentedRoutes(app: FastifyInstance | INestApplication, service: ServiceName): string[] {
   const documented = new Set(
     Object.entries(documentFor(service).paths).flatMap(([path, item]) => Object.keys(item).map((method) => `${method.toUpperCase()} ${path}`)),
   );
-  return (seen.get(app) ?? []).filter((route) => !documented.has(route));
+  const routes = isNest(app) ? nestRoutes(app) : (seen.get(app) ?? []);
+  return routes.filter((route) => !documented.has(route));
 }

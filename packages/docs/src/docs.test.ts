@@ -1,6 +1,9 @@
+import { Controller, Delete, Get, Module, Post, type INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { createTestApp } from '@dop/testing';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { documentFor, registerDocs, SERVICES, undocumentedRoutes } from './index';
+import { documentFor, registerDocs, SERVICES, setupDocs, undocumentedRoutes } from './index';
 
 // A parsed OpenAPI document: its shapes are checked by the assertions.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -105,6 +108,79 @@ describe('serving the docs', () => {
     app.get('/secret', async () => 'ok');
     await app.ready();
     expect(undocumentedRoutes(app, 'projector-service')).toEqual(['GET /secret']);
+    await app.close();
+  });
+});
+
+describe('serving the docs from a Nest app', () => {
+  @Controller()
+  class HealthController {
+    @Get('health')
+    health() {
+      return { status: 'ok' };
+    }
+  }
+
+  @Controller('orders')
+  class OrdersController {
+    @Get(':id')
+    find() {
+      return 'ok';
+    }
+
+    @Get(':id/timeline')
+    timeline() {
+      return 'ok';
+    }
+  }
+
+  @Controller()
+  class SecretController {
+    @Get('secret')
+    secret() {
+      return 'ok';
+    }
+
+    @Post(['admin/read-models/:name/rebuild', 'admin/read-models/:name/rebuild-now'])
+    rebuild() {
+      return 'ok';
+    }
+
+    @Delete('/orders/:id/')
+    remove() {
+      return 'ok';
+    }
+  }
+
+  const nestApp = async (controllers: (new () => object)[]): Promise<INestApplication> => {
+    @Module({ controllers })
+    class DocsTestModule {}
+    const app = await NestFactory.create(DocsTestModule, { logger: false, abortOnError: false });
+    setupDocs(app, 'projector-service');
+    return app;
+  };
+
+  it('serves the catalogue document verbatim at /openapi.json and Swagger UI at /docs', async () => {
+    const app = await createTestApp(nestApp([HealthController]));
+    const json = await app.inject({ method: 'GET', url: '/openapi.json' });
+    expect(json.statusCode).toBe(200);
+    expect(json.json()).toEqual(documentFor('projector-service'));
+    const ui = await app.inject({ method: 'GET', url: '/docs' });
+    expect(ui.statusCode).toBe(200);
+    expect(ui.headers['content-type']).toContain('text/html');
+    expect(ui.body.toLowerCase()).toContain('swagger');
+    await app.close();
+  });
+
+  it('finds no undocumented routes when every controller route is in the document', async () => {
+    const app = await createTestApp(nestApp([HealthController, OrdersController]));
+    expect(undocumentedRoutes(app.app, 'projector-service')).toEqual([]);
+    await app.close();
+  });
+
+  it('lists controller routes that the document does not describe, with :params as {params}', async () => {
+    const app = await createTestApp(nestApp([HealthController, OrdersController, SecretController]));
+    expect(undocumentedRoutes(app.app, 'projector-service').sort()).toEqual(['DELETE /orders/{id}', 'GET /secret', 'POST /admin/read-models/{name}/rebuild-now']);
     await app.close();
   });
 });

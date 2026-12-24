@@ -73,7 +73,13 @@ apps/<service>/src/
 - `ZodValidationPipe`, `HttpErrorFilter` (reproduces Fastify error bodies), JSON body setup (empty body becomes `{}`, malformed JSON gives Fastify's 400), `disable('x-powered-by')`: one reusable `configureHttp(app)` function. The plan puts these in a new `packages/http`, used by all six services. It is the only new package, and it is open item 1 in section 8.
 - `DocsModule` in `packages/docs`: `SwaggerModule.setup('docs', app, document, { jsonDocumentUrl: 'openapi.json' })` serving the existing catalogue document verbatim.
 - `undocumentedRoutes(app, service)` for Nest: `DiscoveryService.getControllers()`, read `PATH_METADATA` and `METHOD_METADATA` from each handler (controller prefix + method path, `:id` to `{id}`), compare to `documentFor(service).paths`. Docs routes registered by Swagger are not controllers, so they never appear. Fastify's `registerDocs` and `undocumentedRoutes` stay until the last PR.
-- Test helper in `@dop/testing`: `createTestApp(...)` returning an object with `inject({ method, url, headers, payload })` and the response as `{ statusCode, headers, body, json() }`, implemented over Supertest and `app.getHttpServer()`. Existing assertions keep working.
+- Test helper in `@dop/testing`: `createTestApp(...)` returning an object with `inject({ method, url, headers, payload })` and the response as `{ statusCode, headers, body, json() }`. Existing assertions keep working.
+- As built in step 1:
+  - `createTestApp` uses light-my-request, the library behind Fastify's `inject`, on Nest's Express instance instead of Supertest. Supertest sets its own `Content-Type` on string bodies, and light-my-request sends exactly what Fastify's `inject` sent.
+  - The Nest `undocumentedRoutes` reads `ModulesContainer`, the container `DiscoveryService` reads, so services need not import `DiscoveryModule`.
+  - `createHttpApp(module)` creates the app with `bodyParser: false` and applies `configureHttp`.
+  - `@nestjs/testing` and `supertest` are not added.
+  - The behaviours awaiting gate G2 (415s, strict routing, OPTIONS, Fastify's default JSON errors) are not in `configureHttp` yet.
 
 ### 3.3 Compatibility matrix
 
@@ -105,7 +111,7 @@ The "Fastify today" column is pinned by the step 0 characterization tests, `apps
 | Test helper | `packages/testing` | `createTestApp` with `inject`-compatible API |
 | New | `packages/http` (confirm), characterization tests location (`e2e/` or `packages/http`) | Pipe, filters, `configureHttp` |
 | Tests using `inject` | `ops-api/{ops.int,docs}.test.ts`, `projector-service/{projector.int,rebuild.int,docs}.test.ts`, `order-service/{api.int,app,docs}.test.ts`, `inventory-service/docs.test.ts`, `payment-service/docs.test.ts`, `notification-service/docs.test.ts`, `packages/docs/src/docs.test.ts` | Swap the app builder or helper; assertions unchanged |
-| Config | root `tsconfig.json` (`experimentalDecorators`), root and app `package.json`s, `pnpm-lock.yaml` | Add `@nestjs/common|core|platform-express|swagger`, `@nestjs/testing`, `reflect-metadata`, `rxjs`, `supertest`, `@types/supertest`; remove `fastify`, `@fastify/*` in the last PR |
+| Config | root `tsconfig.json` (`experimentalDecorators`), root and app `package.json`s, `pnpm-lock.yaml` | Add `@nestjs/common|core|platform-express|swagger`, `reflect-metadata`, `rxjs`, `express`, `light-my-request` (step 1 replaced `@nestjs/testing`, `supertest` and `@types/supertest`, see 3.2); remove `fastify`, `@fastify/*` in the last PR |
 | Tooling | `eslint.config.*`, `.dependency-cruiser.cjs` | Verify; add decorator-friendly settings if lint fails (`no-extraneous-class`, unused-param patterns) |
 | Docs | `README.md:11`, `CLAUDE.md:3,7`, `docs/design/design.md:18,450`, ADR 0006 | Update the stack lines; ADR accepted |
 | Untouched | `packages/{contracts,messaging,outbox,streams,db,config}`, runtimes, use cases, migrations, `e2e/` (except new tests), `api-tests/`, `scripts/` | none |
