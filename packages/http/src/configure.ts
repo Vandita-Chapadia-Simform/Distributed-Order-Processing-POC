@@ -36,6 +36,12 @@ export async function createHttpApp(module: Type | DynamicModule, options: HttpO
   const instance = express();
   instance.set('strict routing', true);
   instance.set('case sensitive routing', true);
-  const app = await NestFactory.create<NestExpressApplication>(module, new ExpressAdapter(instance), { bodyParser: false, logger: false, abortOnError: false });
+  // Only errors: Nest catches a failing lifecycle hook, logs it through Logger and carries on shutting down, so with
+  // `logger: false` that failure would vanish. Startup and routing messages stay quiet.
+  const app = await NestFactory.create<NestExpressApplication>(module, new ExpressAdapter(instance), {
+    bodyParser: false,
+    logger: ['error', 'fatal'],
+    abortOnError: false,
+  });
   return configureHttp(app, options);
 }

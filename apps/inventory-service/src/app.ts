@@ -1,10 +1,27 @@
-import type { HealthResponse } from '@dop/contracts';
-import { registerDocs } from '@dop/docs';
-import Fastify from 'fastify';
+import type { Pool } from '@dop/db';
+import { setupDocs } from '@dop/docs';
+import { createHttpApp } from '@dop/http';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AppModule } from './app.module';
+import type { RunningInventory } from './inventory';
 
-export function buildApp({ serviceName }: { serviceName: string }) {
-  const app = Fastify({ logger: false });
-  registerDocs(app, 'inventory-service'); // first, so it sees every route below
-  app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
+/** What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order. */
+export interface InventoryRuntime {
+  /** The running consumer and relay; stopped before the HTTP server closes. */
+  inventory: RunningInventory;
+  /** Ended after the HTTP server closes. */
+  pool: Pool;
+}
+
+export interface AppOptions {
+  serviceName: string;
+  /** Tests of the HTTP surface leave it out; then the app owns nothing to close. */
+  runtime?: InventoryRuntime;
+}
+
+/** The service's Nest application, not yet listening: `main.ts` listens, tests drive it through `createTestApp`. */
+export async function buildApp(options: AppOptions): Promise<NestExpressApplication> {
+  const app = await createHttpApp(AppModule.register(options));
+  setupDocs(app, 'inventory-service');
   return app;
 }

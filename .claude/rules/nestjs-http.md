@@ -37,7 +37,11 @@ Each service keeps today's shutdown order (plan section 2.4):
 - Resources that close after HTTP (pool, Redis) go in `onApplicationShutdown`.
 - ops-api closes HTTP first, so all of its cleanup goes in `onApplicationShutdown`.
 
-`main.ts` calls `enableShutdownHooks()` and lets `app.close()` run the hooks. It does not call `process.exit`.
+`main.ts` calls `app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true })` and lets `app.close()` run the hooks. It does not call `process.exit` itself. `useProcessExit` makes Nest exit 0 once the hooks have run; without it Nest re-sends the signal and the process exits 143.
+
+`main.ts` keeps starting the pool, migrations and runtime before Nest, as today, and hands them to `buildApp` as one optional `runtime` option. The module registers them with `useValue`; the lifecycle provider only stops them. Tests of the HTTP surface leave `runtime` out.
+
+Nest catches a lifecycle hook that throws, logs it and carries on with the rest of the shutdown, then exits 0. `createHttpApp` keeps Nest's `error` and `fatal` logs on so that failure is printed.
 
 ## Shared pieces
 

@@ -1,7 +1,7 @@
-import { Body, Controller, Delete, Get, HttpCode, Module, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Injectable, Module, Param, Post, Res, type OnModuleDestroy } from '@nestjs/common';
 import { createTestApp, httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound, type TestApp } from '@dop/testing';
 import type { Response } from 'express';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHttpApp, ReplyError, ZodValidationPipe } from './index';
 
@@ -254,5 +254,29 @@ describe('configureHttp', () => {
     it('sends a ReplyError as given', async () => {
       expect(httpShape(await app.inject({ method: 'POST', url: '/things/conflict' }))).toEqual(jsonShape(409, { error: 'conflict', message: 'already there' }));
     });
+  });
+});
+
+@Injectable()
+class FailingRuntime implements OnModuleDestroy {
+  onModuleDestroy(): Promise<void> {
+    return Promise.reject(new Error('runtime stop failed'));
+  }
+}
+
+@Module({ providers: [FailingRuntime] })
+class FailingShutdownModule {}
+
+describe('createHttpApp shutdown', () => {
+  it('prints a lifecycle hook that fails during close, which Nest catches and carries on past', async () => {
+    const app = await createHttpApp(FailingShutdownModule);
+    await app.init();
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await app.close();
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('runtime stop failed');
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });
