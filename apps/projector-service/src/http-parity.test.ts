@@ -141,4 +141,17 @@ describe('projector-service HTTP behaviour', () => {
       );
     });
   });
+
+  describe('an empty path segment', () => {
+    it('reaches the route, which answers its own 400', async () => {
+      expect(httpShape(await app.inject({ method: 'GET', url: '/orders/' }))).toEqual(jsonShape(400, { error: 'invalid_order_id' }));
+      expect(httpShape(await app.inject({ method: 'GET', url: '/orders//timeline' }))).toEqual(jsonShape(400, { error: 'invalid_order_id' }));
+      expect(httpShape(await app.inject({ method: 'GET', url: '/customers//stats' }))).toEqual(jsonShape(400, { error: 'invalid_customer_id' }));
+      expect(httpShape(await app.inject({ method: 'POST', url: '/admin/read-models//rebuild' }))).toEqual(jsonShape(400, { error: 'invalid_read_model' }));
+    });
+
+    it('still answers 404 with no segment at all', async () => {
+      expect(httpShape(await app.inject({ method: 'GET', url: '/orders' }))).toEqual(routeNotFound('GET', '/orders'));
+    });
+  });
 });

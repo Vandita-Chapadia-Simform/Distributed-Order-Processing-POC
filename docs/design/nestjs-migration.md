@@ -96,6 +96,7 @@ Parity means same status, same body including key order, same `Content-Type`. In
 | Thrown error / 500 | 500 `{"statusCode":500,"error":"Internal Server Error","message":<the error's message>}` | Nest 500 body | filter | none |
 | `X-Powered-By` | absent | `Express` | `disable('x-powered-by')` | none |
 | `Retry-After` on projector 404 | set | n/a | `res.header` in controller | none |
+| Empty path parameter (`/orders/`, `/dead-letters//1/replay`) | matches the route with the parameter `''`; the route's own validation answers 400 (`invalid_order_id`, `invalid_params`, ...) | Express needs one character or more: route-not-found 404 | Write parameters as `{:id}` (Express 5 optional group): the empty segment matches with the parameter missing, and the same Zod check answers the same 400. `/orders` and `/orders/x/` stay 404. Found in the step 6 review; projector fixed on the ops-api branch | none (fixed, 2026-12-24) |
 | Trailing slash, case sensitivity, HEAD | Strict: a trailing slash or other case is the unmatched-route 404. HEAD on any GET route answers the GET's status and headers (`Retry-After` included) with an empty body | Express defaults (non-strict) | `createHttpApp` turns on Express `strict routing` and `case sensitive routing`; Express answers HEAD from the GET route | none (G2, 2026-12-24) |
 | `/docs` UI paths and redirect | `@fastify/swagger-ui` | `SwaggerModule` | accept path equality for `/docs` and `/openapi.json`; asset paths may differ | UI-internal only |
 

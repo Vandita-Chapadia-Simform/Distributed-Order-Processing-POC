@@ -17,7 +17,7 @@ const notVisibleYet = { error: 'not_found', message: 'Order not visible yet, ret
 export class OrdersController {
   constructor(@Inject(POOL) private readonly pool: Pool) {}
 
-  @Get(':id')
+  @Get('{:id}')
   async summary(@Param(orderId) { id }: z.output<typeof idParam>, @Res({ passthrough: true }) res: Response): Promise<OrderSummary> {
     const { rows } = await this.pool.query('SELECT * FROM order_summary WHERE order_id = $1', [id]);
     if (!rows[0]) {
@@ -27,7 +27,7 @@ export class OrdersController {
     return toSummary(rows[0]);
   }
 
-  @Get(':id/timeline')
+  @Get('{:id}/timeline')
   async timeline(@Param(orderId) { id }: z.output<typeof idParam>, @Res({ passthrough: true }) res: Response): Promise<OrderTimeline> {
     const timeline = await readTimeline(this.pool, id);
     if (!timeline) {

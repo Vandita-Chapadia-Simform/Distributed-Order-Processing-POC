@@ -134,4 +134,14 @@ describe('ops-api HTTP behaviour', () => {
       );
     });
   });
+
+  describe('an empty path segment', () => {
+    it('reaches the route, which answers its own 400: the operator first, then invalid_params', async () => {
+      expect(httpShape(await app.inject({ method: 'POST', url: '/dead-letters//1/replay' }))).toEqual(
+        jsonShape(400, { error: 'operator_required', message: 'Send the operator as the x-operator-id header' }),
+      );
+      expect(httpShape(await app.inject({ method: 'POST', url: '/dead-letters//1/replay', headers: operator }))).toEqual(jsonShape(400, { error: 'invalid_params' }));
+      expect(httpShape(await app.inject({ method: 'DELETE', url: '/dead-letters/orders.dlq/', headers: operator }))).toEqual(jsonShape(400, { error: 'invalid_params' }));
+    });
+  });
 });

@@ -27,7 +27,11 @@ Fastify's current responses are the contract: status, body with its key order, a
 
 ## Controllers
 
-Controllers stay thin: parse the request with the Zod schema from `@dop/contracts` through `ZodValidationPipe`, set headers, and map results to status codes. Business decisions stay in the use case. Validation errors keep the shape `{ error: 'invalid_request', issues }`.
+Controllers stay thin: parse the request with the Zod schema from `@dop/contracts` through `ZodValidationPipe`, set headers, and map results to status codes.
+
+- Write path parameters as `{:id}`, not `:id`. Fastify's router matched an empty segment (`/orders/`, `/orders//timeline`) and the route's own validation answered 400; Express needs one character or more and answers 404. The optional group matches the empty segment with the parameter missing, which the same Zod schema rejects with the same 400. `undocumentedRoutes` reads `{:id}` as `{id}`.
+- When a route's checks have an order that decides which error a request with two faults gets (ops-api: `X-Operator-Id`, then query or params, then queue), take the raw header, query and params and call the pipe's `transform` in the handler, in that order. Parameter pipes all run before the handler.
+- A status that depends on the outcome (409 for a refused replay) is a thrown `ReplyError`: Nest sets the route's status (`@HttpCode`, or its default) over one set with `res.status()`. `@Res({ passthrough: true })` is for headers only. Business decisions stay in the use case. Validation errors keep the shape `{ error: 'invalid_request', issues }`.
 
 ## Shutdown order
 

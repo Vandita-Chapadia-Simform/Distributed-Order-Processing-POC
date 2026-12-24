@@ -16,7 +16,7 @@ export class ReadModelsController {
     return { readModels: await Promise.all(this.projectors.map((p) => p.status())) };
   }
 
-  @Post(':name/rebuild')
+  @Post('{:name}/rebuild')
   @HttpCode(202)
   async rebuild(@Param(new ZodValidationPipe(nameParam, () => ({ error: 'invalid_read_model' }))) { name }: z.output<typeof nameParam>): Promise<RebuildResponse> {
     const projector = this.projectors.find((p) => p.name === name);

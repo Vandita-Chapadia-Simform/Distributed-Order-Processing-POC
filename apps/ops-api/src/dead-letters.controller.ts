@@ -13,7 +13,8 @@ const notFound = { error: 'dead_letter_not_found' };
 /**
  * Each handler checks its request in the order the Fastify handlers did: the operator first, then the query or the
  * params, then the queue. So it parses the raw header, query and params itself rather than through parameter pipes,
- * whose order against each other is not the handler's to decide.
+ * whose order against each other is not the handler's to decide. Parameters are written `{:queue}` so that an empty
+ * segment reaches the handler, as Fastify's router let it, and gets `invalid_params` rather than a 404.
  */
 @Controller('dead-letters')
 export class DeadLettersController {
@@ -35,7 +36,7 @@ export class DeadLettersController {
     return this.ops.replayAll(operator, queue);
   }
 
-  @Post(':queue/:id/replay')
+  @Post('{:queue}/{:id}/replay')
   @HttpCode(200)
   async replay(@Headers(OPERATOR_HEADER) rawOperator: unknown, @Param() rawParams: unknown): Promise<ReplayResponse> {
     const operator = operatorOf(rawOperator);
@@ -49,7 +50,7 @@ export class DeadLettersController {
     return body;
   }
 
-  @Delete(':queue/:id')
+  @Delete('{:queue}/{:id}')
   @HttpCode(204)
   async discard(@Headers(OPERATOR_HEADER) rawOperator: unknown, @Param() rawParams: unknown): Promise<void> {
     const operator = operatorOf(rawOperator);
