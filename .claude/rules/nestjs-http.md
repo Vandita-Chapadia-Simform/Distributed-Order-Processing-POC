@@ -39,7 +39,7 @@ Each service keeps today's shutdown order (plan section 2.4):
 
 `main.ts` calls `app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true })` and lets `app.close()` run the hooks. It does not call `process.exit` itself. `useProcessExit` makes Nest exit 0 once the hooks have run; without it Nest re-sends the signal and the process exits 143.
 
-`main.ts` keeps starting the pool, migrations and runtime before Nest, as today, and hands them to `buildApp` as one optional `runtime` option. The module registers them with `useValue`; the lifecycle provider only stops them. Tests of the HTTP surface leave `runtime` out.
+`main.ts` keeps starting the pool, migrations and runtime before Nest, as today, and hands them to `buildApp` as one optional `runtime` option. The module registers them with `useValue`; the lifecycle provider only stops them. From notification-service on, the module registers the whole runtime object under one `RUNTIME` token, and the lifecycle provider injects that, rather than one token per part. Each part of the runtime type is a `Pick` of only what shutdown calls on it (`Pick<Pool, 'end'>`, `Pick<Worker, 'close'>`), so test fakes need no casts. Inventory and payment, migrated earlier, keep one token per part. Tests of the HTTP surface leave `runtime` out.
 
 Nest catches a lifecycle hook that throws, logs it and carries on with the rest of the shutdown, then exits 0. `createHttpApp` keeps Nest's `error` and `fatal` logs on so that failure is printed.
 
