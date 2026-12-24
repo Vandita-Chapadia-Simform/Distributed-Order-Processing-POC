@@ -81,19 +81,19 @@ Parity means same status, same body including key order, same `Content-Type`. In
 
 | Case | Fastify today | Nest default | Plan | Impact |
 |---|---|---|---|---|
-| Unmatched route | `Route GET:/x not found` body, 404 | `Cannot GET /x` | `HttpErrorFilter` / not-found handling reproduces Fastify body | none expected |
-| Unmatched method on a known path | 404 | 404, different body | same filter | none |
-| Malformed JSON | 400, Fastify body from the custom parser (V8 `JSON.parse` message) | 400, Express body-parser body | custom raw-body parser using `JSON.parse` | same message text |
-| Empty JSON body | `{}` | body-parser `{}` for empty; `undefined` body on some paths | explicit parser | none |
-| Unsupported content type | Fastify 415 body | Nest accepts and ignores body | recorded in PR 0; replicate if cheap, else listed here | to decide after PR 0 |
+| Unmatched route | 404 `{"message":"Route GET:/x not found","error":"Not Found","statusCode":404}` | `Cannot GET /x` | `HttpErrorFilter` / not-found handling reproduces Fastify body | none expected |
+| Unmatched method on a known path (OPTIONS included) | 404, same body as an unmatched route, e.g. `Route OPTIONS:/health not found` | 404, different body | same filter | none |
+| Malformed JSON | order-service (custom parser): 400 `{"statusCode":400,"error":"Bad Request","message":<V8 JSON.parse message>}`. projector and ops-api (Fastify's parser): 400 `{"statusCode":400,"code":"FST_ERR_CTP_INVALID_JSON_BODY","error":"Bad Request","message":"Body is not valid JSON but content-type is set to 'application/json'"}` | 400, Express body-parser body | custom raw-body parser using `JSON.parse` | same message text |
+| Empty JSON body | order-service: read as `{}`. projector and ops-api: 400 `{"statusCode":400,"code":"FST_ERR_CTP_EMPTY_JSON_BODY","error":"Bad Request","message":"Body cannot be empty when content-type is set to 'application/json'"}`. No body and no `Content-Type` reaches the route everywhere | body-parser `{}` for empty; `undefined` body on some paths | explicit parser | none |
+| Unsupported content type | 415 `{"statusCode":415,"code":"FST_ERR_CTP_INVALID_MEDIA_TYPE","error":"Unsupported Media Type","message":"Unsupported Media Type"}` (e.g. form-urlencoded, XML). `text/plain` is accepted and the body reaches the route as a string | Nest accepts and ignores body | recorded in PR 0; replicate if cheap, else listed here | to decide after PR 0 |
 | Validation failure | `{ error: 'invalid_request', issues }`, 400 | n/a | `ZodValidationPipe` | none |
-| Thrown error / 500 | Fastify 500 body | Nest 500 body | filter | none |
+| Thrown error / 500 | 500 `{"statusCode":500,"error":"Internal Server Error","message":<the error's message>}` | Nest 500 body | filter | none |
 | `X-Powered-By` | absent | `Express` | `disable('x-powered-by')` | none |
 | `Retry-After` on projector 404 | set | n/a | `res.header` in controller | none |
-| Trailing slash, case sensitivity, HEAD | Fastify defaults | Express defaults (non-strict) | recorded in PR 0; differences listed here | to decide after PR 0 |
+| Trailing slash, case sensitivity, HEAD | Strict: a trailing slash or other case is the unmatched-route 404. HEAD on any GET route answers the GET's status and headers (`Retry-After` included) with an empty body | Express defaults (non-strict) | recorded in PR 0; differences listed here | to decide after PR 0 |
 | `/docs` UI paths and redirect | `@fastify/swagger-ui` | `SwaggerModule` | accept path equality for `/docs` and `/openapi.json`; asset paths may differ | UI-internal only |
 
-Rows marked "to decide" are filled in from the PR 0 characterization results, and any remaining difference gets your sign-off before the affected service migrates.
+The "Fastify today" column is pinned by the step 0 characterization tests, `apps/*/src/http-parity.test.ts` (every JSON response has `Content-Type: application/json; charset=utf-8`; a 204 has none). Rows marked "to decide", and the per-service parser differences above, are still open: each needs your sign-off (gate G2 in `scripts/ralph/progress.md`) before the affected service migrates.
 
 ## 4. Affected-file inventory
 
