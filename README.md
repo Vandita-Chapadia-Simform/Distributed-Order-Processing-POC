@@ -8,7 +8,7 @@ Asynchronous order processing across small services, demonstrating RabbitMQ, Bul
 |---|---|---|
 | Runtime and language | Node.js 22, TypeScript 6 (strict, run with `tsx`) | all services and packages |
 | Monorepo | pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`) | one install, shared `@dop/*` packages |
-| HTTP | Fastify 5, `@fastify/swagger` and `@fastify/swagger-ui`; NestJS 12 on Express with `@nestjs/swagger` (`packages/http`), replacing Fastify service by service ([plan](docs/design/nestjs-migration.md)) | the service APIs, OpenAPI 3.1 documents and Swagger UI |
+| HTTP | NestJS 12 on Express with `@nestjs/swagger` (`packages/http`), moved from Fastify with the same responses ([ADR 0006](docs/adr/0006-nestjs-for-http-layer.md)) | the service APIs, OpenAPI 3.1 documents and Swagger UI |
 | Validation and contracts | Zod 4 | request, response, event and message shapes in `packages/contracts`; the OpenAPI documents are generated from them |
 | Event store and read models | PostgreSQL 17 with plain `pg` and SQL migrations | the event-sourced Order aggregate, outbox, inbox, projections; one database and role per service |
 | Commands and replies | RabbitMQ 4 with `amqplib` | topic exchanges, TTL retry queues, dead letter queues |

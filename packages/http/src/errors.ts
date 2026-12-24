@@ -30,7 +30,7 @@ const fastifyErrorBody = (status: number, err: unknown, message: string) => {
 };
 
 /**
- * Sends errors with the bodies Fastify sends today (docs/design/nestjs-migration.md, section 3.3):
+ * Sends errors with the bodies Fastify sent (docs/design/nestjs-migration.md, section 3.3):
  * `ReplyError` as given, an unmatched route as `Route GET:/x not found`, anything else as Fastify's
  * `{ statusCode, code?, error, message }` with the error's own status, or 500.
  */

@@ -1,9 +1,8 @@
 import { Controller, Delete, Get, Module, Post, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { createTestApp } from '@dop/testing';
-import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { documentFor, registerDocs, SERVICES, setupDocs, undocumentedRoutes } from './index';
+import { documentFor, SERVICES, setupDocs, undocumentedRoutes } from './index';
 
 // A parsed OpenAPI document: its shapes are checked by the assertions.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,33 +85,6 @@ describe('the OpenAPI catalogue', () => {
 });
 
 describe('serving the docs', () => {
-  it('serves the document at /openapi.json and Swagger UI at /docs', async () => {
-    const app = Fastify();
-    registerDocs(app, 'projector-service');
-    app.get('/health', async () => ({ status: 'ok' }));
-    const json = await app.inject({ method: 'GET', url: '/openapi.json' });
-    expect(json.statusCode).toBe(200);
-    expect(json.json().info.title).toContain('projector-service');
-    const ui = await app.inject({ method: 'GET', url: '/docs' });
-    expect(ui.statusCode).toBe(200);
-    expect(ui.headers['content-type']).toContain('text/html');
-    expect(ui.body.toLowerCase()).toContain('swagger');
-    await app.close();
-  });
-
-  it('lists routes that the document does not describe', async () => {
-    const app = Fastify();
-    registerDocs(app, 'projector-service');
-    app.get('/health', async () => 'ok');
-    app.get('/orders/:id', async () => 'ok');
-    app.get('/secret', async () => 'ok');
-    await app.ready();
-    expect(undocumentedRoutes(app, 'projector-service')).toEqual(['GET /secret']);
-    await app.close();
-  });
-});
-
-describe('serving the docs from a Nest app', () => {
   @Controller()
   class HealthController {
     @Get('health')

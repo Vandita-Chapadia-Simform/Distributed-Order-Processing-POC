@@ -11,8 +11,8 @@ export interface TestApp {
 }
 
 /**
- * Initializes `app` (as `buildApp` returns it, built or still building) and drives it in-process. A test that moves
- * from Fastify changes only the line that builds the app: `const app = await createTestApp(buildApp(options))`.
+ * Initializes `app` (as `buildApp` returns it, built or still building) and drives it in-process:
+ * `const app = await createTestApp(buildApp(options))`.
  */
 export async function createTestApp(app: INestApplication | Promise<INestApplication>): Promise<TestApp> {
   const nest = await app;

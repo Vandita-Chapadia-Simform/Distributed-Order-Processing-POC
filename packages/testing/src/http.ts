@@ -1,7 +1,8 @@
 /**
  * Helpers for the HTTP characterization tests (`http-parity.test.ts` in each app). They pin what a client sees,
- * status, `Content-Type` and the raw body (so key order counts too), and work with any `inject`-style response,
- * Fastify's today and the Nest test app's after the migration (docs/design/nestjs-migration.md, section 3.3).
+ * status, `Content-Type` and the raw body (so key order counts too), and work with any `inject`-style response. They
+ * pinned Fastify's responses before the NestJS migration and now hold the Nest apps to them
+ * (docs/design/nestjs-migration.md, section 3.3).
  */
 
 /** The parts of an `inject` response that a characterization test pins. */
@@ -34,7 +35,7 @@ export const jsonShape = (status: number, body: unknown): HttpShape => ({
   body: JSON.stringify(body),
 });
 
-/** The 404 an unmatched method and path get: Fastify's default body today. */
+/** The 404 an unmatched method and path get: Fastify's default body, kept by `HttpErrorFilter`. */
 export const routeNotFound = (method: string, url: string): HttpShape =>
   jsonShape(404, { message: `Route ${method}:${url} not found`, error: 'Not Found', statusCode: 404 });
 

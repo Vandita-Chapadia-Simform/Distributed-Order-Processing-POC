@@ -3,7 +3,7 @@ import express from 'express';
 import { parse as secureJsonParse } from 'secure-json-parse';
 
 /**
- * How a service reads `application/json` bodies under Fastify today (docs/design/nestjs-migration.md, section 3.3):
+ * How a service reads `application/json` bodies, as it did under Fastify (docs/design/nestjs-migration.md, section 3.3):
  * - `strict`: Fastify's own parser. An empty body is a 400 (`FST_ERR_CTP_EMPTY_JSON_BODY`), malformed JSON or a
  *   `__proto__` / `constructor.prototype` key is a 400 (`FST_ERR_CTP_INVALID_JSON_BODY`).
  * - `lenient`: order-service's parser. An empty body is `{}` (a cancel sends none), malformed JSON is a 400 with
