@@ -9,7 +9,7 @@ import {
   type DeadLetter,
 } from '@dop/contracts';
 import { connectRabbit, consumeQueue, declareTopology, deleteTopology, deadLetterQueueName, publishMessage, retryQueueName, systemTopology, type Rabbit } from '@dop/messaging';
-import { createTestRedis, testPrefix, testUrls, waitFor, type TestRedis } from '@dop/testing';
+import { createTestApp, createTestRedis, testPrefix, testUrls, waitFor, type TestApp, type TestRedis } from '@dop/testing';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,7 +27,7 @@ let rabbit: Rabbit;
 let ops: Ops;
 let rd: TestRedis;
 let bull: Redis;
-let app: ReturnType<typeof buildApp>;
+let app: TestApp;
 let sendEmail: Queue;
 let deadline: Queue;
 
@@ -50,7 +50,7 @@ beforeAll(async () => {
     bullConnection: bull,
     bullPrefix,
   });
-  app = buildApp({ serviceName: 'ops-api', ops });
+  app = await createTestApp(buildApp({ serviceName: 'ops-api', ops }));
 });
 afterAll(async () => {
   await app.close();
