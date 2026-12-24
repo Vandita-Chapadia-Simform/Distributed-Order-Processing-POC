@@ -1,6 +1,6 @@
 import { ORDER_EVENTS_STREAM, orderSummarySchema, orderTimelineSchema } from '@dop/contracts';
 import { publishEvent } from '@dop/streams';
-import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
+import { createTestApp, createTestDb, createTestRedis, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import {
@@ -25,12 +25,12 @@ import { GapError, handleEvent, startProjector, type RunningProjector } from './
 let db: TestDb;
 let rd: TestRedis;
 let projector: RunningProjector;
-let app: ReturnType<typeof buildApp>;
+let app: TestApp;
 
 beforeAll(async () => {
   db = await createTestDb(testUrls.projections, projectorMigrations());
   rd = createTestRedis();
-  app = buildApp({ serviceName: 'projector-service', pool: db.pool });
+  app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool }));
   projector = await startProjector({ pool: db.pool, redis: rd.connect(), stream: rd.stream, group: 'projector', consumer: 't1', blockMs: 100, retryDelayMs: 50 });
 });
 afterAll(async () => {

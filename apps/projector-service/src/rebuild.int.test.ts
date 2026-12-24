@@ -9,7 +9,7 @@ import {
   type EventEnvelope,
 } from '@dop/contracts';
 import { groupBacklog, publishEvent } from '@dop/streams';
-import { createTestDb, createTestRedis, testUrls, waitFor, type TestDb, type TestRedis } from '@dop/testing';
+import { createTestApp, createTestDb, createTestRedis, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { analyticsModel } from './analytics';
 import { buildApp } from './app';
@@ -53,7 +53,7 @@ async function placeHistory(customer = 'c1'): Promise<{ confirmed: string; cance
 }
 
 /** Everything the read models say about these orders, through the HTTP API. */
-async function snapshot(app: ReturnType<typeof buildApp>, ids: string[]) {
+async function snapshot(app: TestApp, ids: string[]) {
   const out: Record<string, unknown> = {};
   for (const id of ids) {
     out[id] = {
@@ -70,7 +70,7 @@ const rows = async (table: string) => (await db.pool.query(`SELECT count(*)::int
 describe('rebuilding the read models', () => {
   it('empties them and rewinds the group, and what is built again equals what was there before', async () => {
     const projector = await start();
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const ids = Object.values(await placeHistory());
     await caughtUp(projector);
     const before = await snapshot(app, ids);
@@ -181,7 +181,7 @@ describe('the admin API of the read models', () => {
     const projector = await start();
     await placeHistory();
     await caughtUp(projector);
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const res = await app.inject({ method: 'GET', url: '/admin/read-models' });
     expect(res.statusCode).toBe(200);
     expect(readModelsResponseSchema.parse(res.json()).readModels).toEqual([{ name: 'summary', group: 'projector', state: 'running', reason: null, lag: 0, pending: 0, caughtUp: true }]);
@@ -193,7 +193,7 @@ describe('the admin API of the read models', () => {
     const projector = await start();
     const ids = Object.values(await placeHistory());
     await caughtUp(projector);
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const before = await snapshot(app, ids);
 
     const res = await app.inject({ method: 'POST', url: '/admin/read-models/summary/rebuild' });
@@ -209,7 +209,7 @@ describe('the admin API of the read models', () => {
 
   it('answers 409 to a rebuild asked for while another one runs', async () => {
     const projector = await start();
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const [a, b] = await Promise.all([app.inject({ method: 'POST', url: '/admin/read-models/summary/rebuild' }), app.inject({ method: 'POST', url: '/admin/read-models/summary/rebuild' })]);
     expect([a.statusCode, b.statusCode].sort()).toEqual([202, 409]);
     await app.close();
@@ -221,7 +221,7 @@ describe('the admin API of the read models', () => {
 
 describe('a second read model through a new consumer group', () => {
   it('replays all of history from the start of the Stream, without touching the first read model or the write side', async () => {
-    const stats = (id: string) => buildApp({ serviceName: 'projector-service', pool: db.pool }).inject({ method: 'GET', url: `/customers/${id}/stats` });
+    const stats = async (id: string) => (await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool }))).inject({ method: 'GET', url: `/customers/${id}/stats` });
     const first = await start();
     await placeHistory('ada'); // three orders of 1000 each
     await placeHistory('ada'); // three more
@@ -297,7 +297,7 @@ describe('a gap in a stream of versions', () => {
     expect(version).toBe(1); // the gap was not applied
     expect((await db.pool.query('SELECT 1 FROM order_summary WHERE order_id = $1', [later])).rowCount).toBe(0); // and nothing went past it
 
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const health = await app.inject({ method: 'GET', url: '/health' });
     expect(health.statusCode).toBe(503);
     expect(haltedHealthResponseSchema.parse(health.json())).toMatchObject({ status: 'halted', service: 'projector-service' });
@@ -311,7 +311,7 @@ describe('a gap in a stream of versions', () => {
 describe('the health check of a projector', () => {
   it('is ok while the read models run', async () => {
     const projector = await start(summaryModel, 'projector-ok');
-    const app = buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] });
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: 'ok', service: 'projector-service' });

@@ -1,10 +1,11 @@
 import type { Pool } from '@dop/db';
-import { httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound } from '@dop/testing';
+import { createTestApp, httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound } from '@dop/testing';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
+import { RebuildInProgressError, type RunningProjector } from './projection';
 
-// Characterization tests: Fastify's HTTP behaviour today, the parity oracle for the NestJS migration
-// (docs/design/nestjs-migration.md, section 3.3). When the service moves to Nest, only the app builder changes.
+// Characterization tests: the HTTP behaviour Fastify had, now the parity oracle the NestJS app must keep
+// (docs/design/nestjs-migration.md, section 3.3). Only the app builder changed when the service moved to Nest.
 const orderId = '11111111-1111-4111-8111-111111111111';
 const failingId = '22222222-2222-4222-8222-222222222222';
 
@@ -16,8 +17,28 @@ const pool = {
   },
 } as unknown as Pool;
 
-const app = buildApp({ serviceName: 'projector-service', pool });
+const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool }));
 afterAll(() => app.close());
+
+/** A projector that answers what these routes ask of it; the rest is never called here. */
+const projector = (name: string, overrides: Partial<RunningProjector> = {}): RunningProjector => ({
+  name,
+  group: `${name}-group`,
+  stop: async () => undefined,
+  done: new Promise(() => undefined),
+  halted: () => undefined,
+  backlog: () => Promise.reject(new Error('not used')),
+  status: () => Promise.reject(new Error('not used')),
+  rebuild: async () => undefined,
+  ...overrides,
+});
+const projectors = [
+  projector('summary'),
+  projector('busy', { rebuild: () => Promise.reject(new RebuildInProgressError('busy')) }),
+  projector('broken', { halted: () => new Error('Gap in stream x') }),
+];
+const withProjectors = await createTestApp(buildApp({ serviceName: 'projector-service', projectors }));
+afterAll(() => withProjectors.close());
 
 const notVisible = jsonShape(404, { error: 'not_found', message: 'Order not visible yet, retry shortly' });
 
@@ -98,6 +119,26 @@ describe('projector-service HTTP behaviour', () => {
 
     it('answers a thrown error with 500 and its message', async () => {
       expect(httpShape(await app.inject({ method: 'GET', url: `/orders/${failingId}` }))).toEqual(internalError('read model unreachable'));
+    });
+  });
+
+  describe('read model health and rebuilds', () => {
+    it('answers 503 with the halted body when a read model has halted', async () => {
+      expect(httpShape(await withProjectors.inject({ method: 'GET', url: '/health' }))).toEqual(
+        jsonShape(503, { status: 'halted', service: 'projector-service', reason: 'broken: Gap in stream x' }),
+      );
+    });
+
+    it('answers 202 with the read model when its rebuild starts', async () => {
+      expect(httpShape(await withProjectors.inject({ method: 'POST', url: '/admin/read-models/summary/rebuild' }))).toEqual(
+        jsonShape(202, { name: 'summary', group: 'summary-group', status: 'rebuilding' }),
+      );
+    });
+
+    it('answers 409 while a rebuild of that read model runs', async () => {
+      expect(httpShape(await withProjectors.inject({ method: 'POST', url: '/admin/read-models/busy/rebuild' }))).toEqual(
+        jsonShape(409, { error: 'rebuild_in_progress', message: 'The busy read model is already being rebuilt' }),
+      );
     });
   });
 });
