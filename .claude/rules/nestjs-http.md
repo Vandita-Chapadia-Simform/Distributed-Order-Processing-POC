@@ -41,6 +41,6 @@ Each service keeps today's shutdown order (plan section 2.4):
 
 ## Shared pieces
 
-- `configureHttp(app)` holds the shared HTTP setup: JSON parsing (an empty body becomes `{}`, malformed JSON gets Fastify's 400), `HttpErrorFilter` and `disable('x-powered-by')`. Every Nest service calls it.
+- Every Nest service builds its app with `createHttpApp(module, { json })` from `packages/http`. It gives strict, case-sensitive routing, OPTIONS as 404, Fastify's body parsing (`fastifyBody`: 415, 413, `text/plain` as a string), `HttpErrorFilter` and no `X-Powered-By`. Use `json: 'lenient'` (empty body is `{}`, V8 parse message) only for order-service. Every other service uses the default, `'strict'` (Fastify's parser and `FST_ERR_CTP_*` errors).
 - Every route is listed in `packages/docs/src/catalogue.ts`.
 - For Nest services, `undocumentedRoutes` reads the controller metadata (`PATH_METADATA`, `METHOD_METADATA`).
