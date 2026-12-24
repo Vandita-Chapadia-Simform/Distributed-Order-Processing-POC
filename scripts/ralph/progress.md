@@ -15,7 +15,7 @@ State shared by the Ralph loop iterations (`scripts/ralph/ralph.sh`). The plan i
 | 0 Characterization tests | #29 | G0 | done | 29-nestjs-characterization-tests | `apps/*/src/http-parity.test.ts` (in-process `buildApp` + `inject`, no Docker) and helpers in `@dop/testing` (`httpShape`, `jsonShape`, `routeNotFound`, `internalError`). Matrix 3.3 "Fastify today" filled in. |
 | 1 Nest foundations | #30 | G0 G1 | done | 30-nestjs-foundations | `packages/http` (`createHttpApp`, `configureHttp`, `HttpErrorFilter`, `ReplyError`, `ZodValidationPipe`), Nest `setupDocs` and `undocumentedRoutes` in `@dop/docs`, `createTestApp` in `@dop/testing`. Proven by a throwaway module in `packages/http/src/http.test.ts`. G2 behaviour added after review began (`fastifyBody`, strict routing, OPTIONS 404). |
 | 2 inventory-service | #31 | G0 G1 G2 | done | 31-nestjs-inventory-service | `AppModule.register`, `HealthController`, `tokens.ts`, `InventoryLifecycle` (runtime stops in `onModuleDestroy`, pool ends in `onApplicationShutdown`), `buildApp` async via `createHttpApp`. `main.ts` uses `enableShutdownHooks([...], { useProcessExit: true })`. Tests moved to `createTestApp` with assertions unchanged; new `lifecycle.test.ts` pins the shutdown order. Local SIGTERM check on an isolated schema and vhost: exit 0. Dockerfile copies `packages/http`. |
-| 3 payment-service | #32 | G0 G1 G2 | todo |  |  |
+| 3 payment-service | #32 | G0 G1 G2 | done | 32-nestjs-payment-service | Same shape as step 2: `AppModule.register`, `HealthController`, `tokens.ts`, `PaymentLifecycle` (consumer, settler and relay stop in `onModuleDestroy`, pool ends in `onApplicationShutdown`), `buildApp({ serviceName, runtime? })` via `createHttpApp`. `main.ts` uses `enableShutdownHooks([...], { useProcessExit: true })`. Tests moved to `createTestApp` with assertions unchanged; `lifecycle.test.ts` pins the shutdown order. Local SIGTERM check on an isolated schema and vhost: exit 0. Dockerfile copies `packages/http` (offline install of its file list: 369 packages, `@dop/http` dependencies present). |
 | 4 notification-service | #33 | G0 G1 G2 | todo |  |  |
 | 5 projector-service | #34 | G0 G1 G2 | todo |  |  |
 | 6 ops-api | #35 | G0 G1 G2 | todo |  |  |
@@ -46,6 +46,7 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 <!-- The loop lists checks it cannot run: e2e, api-tests, demos and shutdown checks on a rebuilt stack. -->
 
 - Step 2: rebuild the stack (`pnpm up`) so the inventory image builds with Nest. Then run `./api-tests/order-flow.sh` (it drives inventory), `pnpm test:e2e`, and stop the container (`docker compose -f infra/docker-compose.yml stop inventory-service`), checking it exits 0.
+- Step 3: rebuild the stack (`pnpm up`) so the payment image builds with Nest. Then run `./api-tests/order-flow.sh` (it drives payment), `pnpm test:e2e`, and stop the container (`docker compose -f infra/docker-compose.yml stop payment-service`), checking it exits 0.
 
 ## Learnings
 
@@ -58,3 +59,4 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 - With `bodyParser: false`, body-parser leaves an empty JSON body `undefined`, so `parseJson` decides from the `Content-Type` header, not from `req.body`. Express builds its router during `NestFactory.create`, so routing settings go on the Express instance passed to `ExpressAdapter` (`createHttpApp`), not on the app afterwards. Express also answers HEAD with the first matching GET route, so a `@Head` route declared after a `GET :param` route is never reached.
 
 - Each app's `buildApp` runs in-process with fake use cases, a fake `Pool` or a fake `Ops`, so HTTP parity can be checked without infrastructure. Compare raw `res.body` text (via `jsonShape`), not `res.json()`, so key order counts.
+- 2026-12-24, step 3: `notification.int.test.ts` "a send-email job that cannot be read" is flaky (seen once in `pnpm test`: `sends` 30, expected 29; passes alone and on rerun). The test before it, "keeps consuming the Stream while mail is failing", waits only for order `b`'s email; order `a`'s retried email can land during the next test. Not a migration fault; fix by waiting for both emails there.
