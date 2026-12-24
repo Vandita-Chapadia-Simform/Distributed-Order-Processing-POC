@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { ORDER_EVENTS_STREAM } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
@@ -49,20 +50,13 @@ const notifier = await startNotifier({
 // A halted consumer must not keep reporting healthy.
 notifier.done.catch(() => process.exit(1));
 
-const app = buildApp({ serviceName: 'notification-service' });
+const app = await buildApp({
+  serviceName: 'notification-service',
+  runtime: { notifier, worker, queue, pool, streamRedis, bullConnection },
+});
+// On SIGTERM or SIGINT, app.close() stops the notifier, worker and queue, closes HTTP, then ends the pool and both
+// Redis connections (NotificationLifecycle), then exits 0.
+app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 
-const shutdown = async () => {
-  await notifier.stop();
-  await worker.close();
-  await queue.close();
-  await app.close();
-  await pool.end();
-  streamRedis.disconnect();
-  bullConnection.disconnect();
-  process.exit(0);
-};
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-
-await app.listen({ port: config.PORT, host: config.HOST });
+await app.listen(config.PORT, config.HOST);
 console.log(`notification-service listening on ${config.HOST}:${config.PORT}`);
