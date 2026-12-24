@@ -13,7 +13,7 @@ State shared by the Ralph loop iterations (`scripts/ralph/ralph.sh`). The plan i
 | Step | Issue | Gates | Status | Branch | Notes |
 |---|---|---|---|---|---|
 | 0 Characterization tests | #29 | G0 | done | 29-nestjs-characterization-tests | `apps/*/src/http-parity.test.ts` (in-process `buildApp` + `inject`, no Docker) and helpers in `@dop/testing` (`httpShape`, `jsonShape`, `routeNotFound`, `internalError`). Matrix 3.3 "Fastify today" filled in. |
-| 1 Nest foundations | #30 | G0 G1 | todo |  |  |
+| 1 Nest foundations | #30 | G0 G1 | done | 30-nestjs-foundations | `packages/http` (`createHttpApp`, `configureHttp`, `HttpErrorFilter`, `ReplyError`, `ZodValidationPipe`), Nest `setupDocs` and `undocumentedRoutes` in `@dop/docs`, `createTestApp` in `@dop/testing`. Proven by a throwaway module in `packages/http/src/http.test.ts`. The G2-dependent parser and routing behaviour is still to add, before step 2. |
 | 2 inventory-service | #31 | G0 G1 G2 | todo |  |  |
 | 3 payment-service | #32 | G0 G1 G2 | todo |  |  |
 | 4 notification-service | #33 | G0 G1 G2 | todo |  |  |
@@ -29,6 +29,7 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 - 2026-12-20, open item 1: the shared Nest HTTP pieces (`ZodValidationPipe`, `HttpErrorFilter`, `configureHttp`) go in a new package, `packages/http`, used by all six services. `packages/docs` stays only about docs.
 - 2026-12-20, open item 2: the shutdown-hook deviation is accepted. Background work stops in `onModuleDestroy`, before HTTP closes; the pool and Redis close in `onApplicationShutdown`; ops-api does all its cleanup in `onApplicationShutdown`.
 - 2026-12-20, open item 3: the issues already exist. #28 is the parent, and #29 to #37 are steps 0 to 8.
+- 2026-12-24, step 1: `createTestApp` uses light-my-request (same semantics as Fastify's `inject`), not Supertest. `configureHttp` gets only what G2 does not decide. README.md and CLAUDE.md list NestJS from step 1 on (rule `.claude/rules/docs.md`), not only from step 8.
 - 2026-12-24, characterization test location (plan section 4): one `http-parity.test.ts` per app, in-process through `buildApp` and `inject`, plain `*.test.ts` so `pnpm test` runs it without Docker. Each later step swaps only the app builder for `createTestApp`; `e2e/` is not used for it.
 
 ## Needs the user
@@ -45,5 +46,7 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 ## Learnings
 
 <!-- One line per non-obvious lesson, for later iterations. -->
+
+- With `bodyParser: false`, body-parser leaves an empty JSON body `undefined`, so `parseJson` decides from the `Content-Type` header, not from `req.body`. Express also answers HEAD with the first matching GET route, so a `@Head` route declared after a `GET :param` route is never reached.
 
 - Each app's `buildApp` runs in-process with fake use cases, a fake `Pool` or a fake `Ops`, so HTTP parity can be checked without infrastructure. Compare raw `res.body` text (via `jsonShape`), not `res.json()`, so key order counts.

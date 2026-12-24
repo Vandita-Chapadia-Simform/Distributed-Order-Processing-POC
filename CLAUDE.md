@@ -4,7 +4,7 @@ Microservices order system (Node 22, TypeScript, pnpm workspaces, Fastify, Zod v
 
 ## Tools and technology
 
-Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`). Fastify 5 with `@fastify/swagger(-ui)`, Zod 4. PostgreSQL 17 (plain `pg`, SQL migrations), RabbitMQ 4 (`amqplib`), Redis 7 Streams and BullMQ 6 (`ioredis`), nodemailer with Mailpit. Vitest 5 (integration tests on the real Compose infrastructure; `e2e/` over HTTP), ESLint 10 with typescript-eslint, dependency-cruiser. Docker Compose (profile `apps`), GitHub Actions (`check`, `compose`), `gh` CLI, bash with curl and jq for `scripts/` and `api-tests/`. Claude Code skills, hooks and the `qa-api-tester` agent live in `.claude/`.
+Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e2e`). Fastify 5 with `@fastify/swagger(-ui)`, being replaced service by service by NestJS 12 on Express with `@nestjs/swagger` (shared setup in `packages/http`, tests through `createTestApp` and light-my-request), Zod 4. PostgreSQL 17 (plain `pg`, SQL migrations), RabbitMQ 4 (`amqplib`), Redis 7 Streams and BullMQ 6 (`ioredis`), nodemailer with Mailpit. Vitest 5 (integration tests on the real Compose infrastructure; `e2e/` over HTTP), ESLint 10 with typescript-eslint, dependency-cruiser. Docker Compose (profile `apps`), GitHub Actions (`check`, `compose`), `gh` CLI, bash with curl and jq for `scripts/` and `api-tests/`. Claude Code skills, hooks and the `qa-api-tester` agent live in `.claude/`.
 
 ## Commands
 
