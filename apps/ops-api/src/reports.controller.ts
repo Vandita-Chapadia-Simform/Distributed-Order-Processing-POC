@@ -1,4 +1,4 @@
-import type { AuditEntry, StatsResponse } from '@dop/contracts';
+import type { AuditResponse, StatsResponse } from '@dop/contracts';
 import { ZodValidationPipe } from '@dop/http';
 import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { z } from 'zod';
@@ -18,7 +18,7 @@ export class ReportsController {
   }
 
   @Get('audit')
-  async audit(@Query(new ZodValidationPipe(limitQuery, () => ({ error: 'invalid_query' }))) { limit }: z.output<typeof limitQuery>): Promise<{ entries: AuditEntry[] }> {
+  async audit(@Query(new ZodValidationPipe(limitQuery, () => ({ error: 'invalid_query' }))) { limit }: z.output<typeof limitQuery>): Promise<AuditResponse> {
     return { entries: await this.ops.audit(limit) };
   }
 }
