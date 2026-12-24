@@ -1,83 +1,38 @@
-import { type CustomerStats, type HealthResponse, type OrderSummary, type OrderTimeline, type ReadModelsResponse, type RebuildResponse } from '@dop/contracts';
 import type { Pool } from '@dop/db';
-import { registerDocs } from '@dop/docs';
-import Fastify from 'fastify';
-import { z } from 'zod';
-import { readCustomerStats } from './analytics';
-import { readTimeline, RebuildInProgressError, toSummary, type RunningProjector } from './projection';
+import { setupDocs } from '@dop/docs';
+import { createHttpApp } from '@dop/http';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Redis } from 'ioredis';
+import { AppModule } from './app.module';
+import type { RunningProjector } from './projection';
+
+/**
+ * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`ProjectorLifecycle`
+ * holds the order). Each part is typed as only what shutdown calls on it.
+ */
+export interface ProjectorRuntime {
+  projectors: Pick<RunningProjector, 'stop'>[];
+  pool: Pick<Pool, 'end'>;
+  redis: Pick<Redis, 'disconnect'>;
+  analyticsRedis: Pick<Redis, 'disconnect'>;
+}
 
 export interface AppOptions {
   serviceName: string;
+  /** The read model database. Without it the order and customer routes are not registered. */
   pool?: Pool;
   /** The running read models: their health and rebuilds are served from here. */
   projectors?: RunningProjector[];
+  /**
+   * What the app closes on shutdown. Separate from `pool` and `projectors`, which the routes only read: tests pass
+   * those and close them themselves, and leave this out.
+   */
+  runtime?: ProjectorRuntime;
 }
 
-const idParam = z.object({ id: z.uuid() });
-const customerParam = z.object({ id: z.string().trim().min(1) });
-const nameParam = z.object({ name: z.string().min(1) });
-
-export function buildApp({ serviceName, pool, projectors = [] }: AppOptions) {
-  const app = Fastify({ logger: false });
-  registerDocs(app, 'projector-service'); // first, so it sees every route below
-
-  // A halted read model (a gap in a stream) stops quietly serving stale reads: the health check says so.
-  app.get('/health', async (_req, reply): Promise<HealthResponse | void> => {
-    for (const p of projectors) {
-      const halted = p.halted();
-      if (halted) return reply.code(503).send({ status: 'halted', service: serviceName, reason: `${p.name}: ${halted.message}` });
-    }
-    return { status: 'ok', service: serviceName };
-  });
-
-  app.get('/admin/read-models', async (): Promise<ReadModelsResponse> => ({ readModels: await Promise.all(projectors.map((p) => p.status())) }));
-
-  app.post('/admin/read-models/:name/rebuild', async (req, reply): Promise<RebuildResponse | void> => {
-    const params = nameParam.safeParse(req.params);
-    if (!params.success) return reply.code(400).send({ error: 'invalid_read_model' });
-    const projector = projectors.find((p) => p.name === params.data.name);
-    if (!projector) return reply.code(404).send({ error: 'unknown_read_model' });
-    try {
-      await projector.rebuild();
-    } catch (err) {
-      if (err instanceof RebuildInProgressError) return reply.code(409).send({ error: 'rebuild_in_progress', message: err.message });
-      throw err;
-    }
-    return reply.code(202).send({ name: projector.name, group: projector.group, status: 'rebuilding' });
-  });
-
-  if (pool) {
-    app.get('/customers/:id/stats', async (req, reply): Promise<CustomerStats | void> => {
-      const params = customerParam.safeParse(req.params);
-      if (!params.success) return reply.code(400).send({ error: 'invalid_customer_id' });
-      const stats = await readCustomerStats(pool, params.data.id);
-      if (!stats) return reply.code(404).send({ error: 'not_found', message: 'No orders seen for this customer' });
-      return stats;
-    });
-
-    app.get('/orders/:id', async (req, reply): Promise<OrderSummary | void> => {
-      const params = idParam.safeParse(req.params);
-      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
-
-      const { rows } = await pool.query('SELECT * FROM order_summary WHERE order_id = $1', [params.data.id]);
-      if (!rows[0]) {
-        // The command side answers before the projection catches up: ask the client to retry.
-        return reply.code(404).header('Retry-After', '1').send({ error: 'not_found', message: 'Order not visible yet, retry shortly' });
-      }
-      return toSummary(rows[0]);
-    });
-
-    app.get('/orders/:id/timeline', async (req, reply): Promise<OrderTimeline | void> => {
-      const params = idParam.safeParse(req.params);
-      if (!params.success) return reply.code(400).send({ error: 'invalid_order_id' });
-
-      const timeline = await readTimeline(pool, params.data.id);
-      if (!timeline) {
-        return reply.code(404).header('Retry-After', '1').send({ error: 'not_found', message: 'Order not visible yet, retry shortly' });
-      }
-      return timeline;
-    });
-  }
-
+/** The service's Nest application, not yet listening: `main.ts` listens, tests drive it through `createTestApp`. */
+export async function buildApp(options: AppOptions): Promise<NestExpressApplication> {
+  const app = await createHttpApp(AppModule.register(options));
+  setupDocs(app, 'projector-service');
   return app;
 }

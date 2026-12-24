@@ -1,10 +1,10 @@
 import type { Pool } from '@dop/db';
-import { httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound } from '@dop/testing';
+import { createTestApp, httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound } from '@dop/testing';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 
-// Characterization tests: Fastify's HTTP behaviour today, the parity oracle for the NestJS migration
-// (docs/design/nestjs-migration.md, section 3.3). When the service moves to Nest, only the app builder changes.
+// Characterization tests: the HTTP behaviour Fastify had, now the parity oracle the NestJS app must keep
+// (docs/design/nestjs-migration.md, section 3.3). Only the app builder changed when the service moved to Nest.
 const orderId = '11111111-1111-4111-8111-111111111111';
 const failingId = '22222222-2222-4222-8222-222222222222';
 
@@ -16,7 +16,7 @@ const pool = {
   },
 } as unknown as Pool;
 
-const app = buildApp({ serviceName: 'projector-service', pool });
+const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool }));
 afterAll(() => app.close());
 
 const notVisible = jsonShape(404, { error: 'not_found', message: 'Order not visible yet, retry shortly' });

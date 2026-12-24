@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { ORDER_EVENTS_STREAM } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
@@ -36,18 +37,10 @@ const projectors: RunningProjector[] = [
 
 // A read model that halts (for example on a gap) keeps the process up: /health turns 503 and an Operator can rebuild it
 // with POST /admin/read-models/<name>/rebuild. Quietly serving stale reads is the thing to avoid, and the health check says so.
-const app = buildApp({ serviceName: 'projector-service', pool, projectors });
+const app = await buildApp({ serviceName: 'projector-service', pool, projectors, runtime: { projectors, pool, redis, analyticsRedis } });
+// On SIGTERM or SIGINT, app.close() stops the projectors, closes HTTP, then ends the pool and both Redis connections
+// (ProjectorLifecycle), then exits 0.
+app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 
-const shutdown = async () => {
-  await Promise.all(projectors.map((p) => p.stop()));
-  await app.close();
-  await pool.end();
-  redis.disconnect();
-  analyticsRedis.disconnect();
-  process.exit(0);
-};
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-
-await app.listen({ port: config.PORT, host: config.HOST });
+await app.listen(config.PORT, config.HOST);
 console.log(`projector-service listening on ${config.HOST}:${config.PORT}`);
