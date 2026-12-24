@@ -11,10 +11,10 @@ Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e
 - `pnpm lint && pnpm typecheck && pnpm boundaries && pnpm test`: all four must exit 0.
 - `pnpm test:unit` skips integration tests. Integration tests need `pnpm infra:up` (Postgres 5433, Redis, RabbitMQ, Mailpit); the agent cannot use Docker, so the user starts it.
 - `pnpm up` builds and starts every service (Compose profile `apps`); ports 3001 order, 3002 projector, 3003 inventory, 3004 payment, 3005 notification, 3006 ops-api.
-- `scripts/sigterm-check.sh <service>` runs one service's `main.ts` in isolation and checks it stops with exit 0 on SIGTERM (needs `pnpm infra:up`).
+- `scripts/sigterm-check.sh <service>` runs one service's `main.ts` in isolation and checks it stops with exit 0 on SIGTERM (needs `pnpm infra:up` and node only).
 - `pnpm test:e2e` drives a running stack over HTTP (`e2e/`); `scripts/demo/*.sh` are the demo scenarios (`run-all.sh`). Both want `PAYMENT_DEADLINE_MS=6000 TIMEOUT_REPLY_MS=12000 COMMIT_DELAY_MS=2000 pnpm up`.
 - `./api-tests/order-flow.sh`, `ops-flow.sh`, `rebuild-flow.sh`: end-to-end checks through `scripts/api.sh`.
-- `scripts/ralph/ralph.sh [n]`: Ralph loop that works through the NestJS migration plan, one fresh headless iteration per slice. State and user gates are in `scripts/ralph/progress.md`. Path-scoped rules are in `.claude/rules/`.
+- `scripts/ralph/ralph.sh [n]`: Ralph loop, one fresh headless iteration per slice of a plan; it carried out the NestJS migration. State and user gates are in `scripts/ralph/progress.md`. Path-scoped rules are in `.claude/rules/`.
 
 ## Architecture rules
 

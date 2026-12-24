@@ -141,7 +141,7 @@ Per service, in order: write or adapt tests to the helper (red against the Nest 
 - **Docs tests:** each app's `docs.test.ts` asserts the Nest route set equals the catalogue; a negative test registers an undocumented controller and expects failure.
 - **Integration tests:** existing suites stay on the real Compose infrastructure; only the app construction changes.
 - **E2E and demos:** `pnpm test:e2e`, `scripts/demo/run-all.sh` with the documented env, `api-tests/*.sh`, run by the user because the agent cannot use Docker.
-- **Shutdown:** `lifecycle.test.ts` per service pins the order; `scripts/sigterm-check.sh <service>` checks that SIGTERM drains workers first (where applicable), closes HTTP, then closes the pool and Redis.
+- **Shutdown:** `lifecycle.test.ts` per service pins the order (workers first where applicable, then HTTP, then the pool and Redis; a departure from #28, which asked for no lifecycle unit tests, because a scripted run cannot see the order); `scripts/sigterm-check.sh <service>` checks that the real process exits 0 and releases its port. Originally: a scripted check that SIGTERM drains workers first (where applicable), closes HTTP, then closes the pool and Redis.
 
 ## 7. Risks
 
