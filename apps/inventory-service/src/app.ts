@@ -1,9 +1,23 @@
+import type { Pool } from '@dop/db';
 import { setupDocs } from '@dop/docs';
 import { createHttpApp } from '@dop/http';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { AppModule, type AppOptions } from './app.module';
+import { AppModule } from './app.module';
+import type { RunningInventory } from './inventory';
 
-export type { AppOptions } from './app.module';
+/** What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order. */
+export interface InventoryRuntime {
+  /** The running consumer and relay; stopped before the HTTP server closes. */
+  inventory: RunningInventory;
+  /** Ended after the HTTP server closes. */
+  pool: Pool;
+}
+
+export interface AppOptions {
+  serviceName: string;
+  /** Tests of the HTTP surface leave it out; then the app owns nothing to close. */
+  runtime?: InventoryRuntime;
+}
 
 /** The service's Nest application, not yet listening: `main.ts` listens, tests drive it through `createTestApp`. */
 export async function buildApp(options: AppOptions): Promise<NestExpressApplication> {

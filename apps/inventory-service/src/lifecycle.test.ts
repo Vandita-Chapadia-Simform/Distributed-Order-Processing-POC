@@ -9,7 +9,7 @@ describe('inventory-service shutdown', () => {
     const inventory: RunningInventory = { stop: async () => void steps.push('runtime stopped') };
     const pool = { end: async () => void steps.push('pool ended') } as unknown as Pool;
 
-    const app = await buildApp({ serviceName: 'inventory-service', inventory, pool });
+    const app = await buildApp({ serviceName: 'inventory-service', runtime: { inventory, pool } });
     await app.listen(0, '127.0.0.1');
     app.getHttpServer().on('close', () => steps.push('http closed'));
     await app.close();

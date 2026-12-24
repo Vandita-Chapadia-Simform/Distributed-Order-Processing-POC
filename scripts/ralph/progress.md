@@ -38,6 +38,8 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
   Built into `packages/http` on the step 1 branch.
 - 2026-12-24, step 1: `createTestApp` uses light-my-request (same semantics as Fastify's `inject`), not Supertest. README.md and CLAUDE.md list NestJS from step 1 on (rule `.claude/rules/docs.md`), not only from step 8.
 - 2026-12-24, characterization test location (plan section 4): one `http-parity.test.ts` per app, in-process through `buildApp` and `inject`, plain `*.test.ts` so `pnpm test` runs it without Docker. Each later step swaps only the app builder for `createTestApp`; `e2e/` is not used for it.
+- 2026-12-24, step 2 review: services keep starting the pool, migrations and runtime in `main.ts` before Nest, as today, and pass them to `buildApp` as one optional `runtime` option, registered with `useValue`. The lifecycle provider only stops them. This departs from ADR 0006 and plan section 3.1 (`useFactory` providers, runtime started in `onModuleInit`): moving startup into Nest would change startup order and is not needed for parity. One `runtime` option, not separately optional fields, so a half-configured app cannot drop its cleanup.
+- 2026-12-24, step 2 review: `main.ts` uses `enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true })` so a normal stop exits 0 (rule `.claude/rules/nestjs-http.md` updated). Nest catches a failing lifecycle hook, logs it and carries on, then exits 0. Before, a failing `stop()` crashed with exit 1 and skipped the remaining steps. Teardown now always finishes, and `createHttpApp` logs Nest's `error` and `fatal` (it was `logger: false`, which hid the failure). The exit code after a failed hook stays 0.
 
 ## Needs the user
 

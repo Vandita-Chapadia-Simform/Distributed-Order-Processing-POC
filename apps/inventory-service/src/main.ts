@@ -38,7 +38,7 @@ const inventory = await startInventory({
   onLost: exitOnLostBroker,
 });
 
-const app = await buildApp({ serviceName: 'inventory-service', inventory, pool });
+const app = await buildApp({ serviceName: 'inventory-service', runtime: { inventory, pool } });
 // On SIGTERM or SIGINT, app.close() stops the runtime, closes HTTP and ends the pool (InventoryLifecycle), then exits 0.
 app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 

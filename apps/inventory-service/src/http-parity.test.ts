@@ -2,8 +2,8 @@ import { createTestApp, httpShape, JSON_CONTENT_TYPE, jsonShape, routeNotFound }
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 
-// Characterization tests: Fastify's HTTP behaviour today, the parity oracle for the NestJS migration
-// (docs/design/nestjs-migration.md, section 3.3). When the service moves to Nest, only the app builder changes.
+// Characterization tests: the HTTP behaviour Fastify had, now the parity oracle the NestJS app must keep
+// (docs/design/nestjs-migration.md, section 3.3). Only the app builder changed when the service moved to Nest.
 const app = await createTestApp(buildApp({ serviceName: 'inventory-service' }));
 afterAll(() => app.close());
 
