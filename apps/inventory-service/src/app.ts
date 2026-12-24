@@ -1,10 +1,13 @@
-import type { HealthResponse } from '@dop/contracts';
-import { registerDocs } from '@dop/docs';
-import Fastify from 'fastify';
+import { setupDocs } from '@dop/docs';
+import { createHttpApp } from '@dop/http';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AppModule, type AppOptions } from './app.module';
 
-export function buildApp({ serviceName }: { serviceName: string }) {
-  const app = Fastify({ logger: false });
-  registerDocs(app, 'inventory-service'); // first, so it sees every route below
-  app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
+export type { AppOptions } from './app.module';
+
+/** The service's Nest application, not yet listening: `main.ts` listens, tests drive it through `createTestApp`. */
+export async function buildApp(options: AppOptions): Promise<NestExpressApplication> {
+  const app = await createHttpApp(AppModule.register(options));
+  setupDocs(app, 'inventory-service');
   return app;
 }

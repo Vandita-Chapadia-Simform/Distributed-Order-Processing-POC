@@ -14,7 +14,7 @@ State shared by the Ralph loop iterations (`scripts/ralph/ralph.sh`). The plan i
 |---|---|---|---|---|---|
 | 0 Characterization tests | #29 | G0 | done | 29-nestjs-characterization-tests | `apps/*/src/http-parity.test.ts` (in-process `buildApp` + `inject`, no Docker) and helpers in `@dop/testing` (`httpShape`, `jsonShape`, `routeNotFound`, `internalError`). Matrix 3.3 "Fastify today" filled in. |
 | 1 Nest foundations | #30 | G0 G1 | done | 30-nestjs-foundations | `packages/http` (`createHttpApp`, `configureHttp`, `HttpErrorFilter`, `ReplyError`, `ZodValidationPipe`), Nest `setupDocs` and `undocumentedRoutes` in `@dop/docs`, `createTestApp` in `@dop/testing`. Proven by a throwaway module in `packages/http/src/http.test.ts`. G2 behaviour added after review began (`fastifyBody`, strict routing, OPTIONS 404). |
-| 2 inventory-service | #31 | G0 G1 G2 | todo |  |  |
+| 2 inventory-service | #31 | G0 G1 G2 | done | 31-nestjs-inventory-service | `AppModule.register`, `HealthController`, `tokens.ts`, `InventoryLifecycle` (runtime stops in `onModuleDestroy`, pool ends in `onApplicationShutdown`), `buildApp` async via `createHttpApp`. `main.ts` uses `enableShutdownHooks([...], { useProcessExit: true })`. Tests moved to `createTestApp` with assertions unchanged; new `lifecycle.test.ts` pins the shutdown order. Local SIGTERM check on an isolated schema and vhost: exit 0. Dockerfile copies `packages/http`. |
 | 3 payment-service | #32 | G0 G1 G2 | todo |  |  |
 | 4 notification-service | #33 | G0 G1 G2 | todo |  |  |
 | 5 projector-service | #34 | G0 G1 G2 | todo |  |  |
@@ -43,9 +43,15 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 
 <!-- The loop lists checks it cannot run: e2e, api-tests, demos and shutdown checks on a rebuilt stack. -->
 
+- Step 2: rebuild the stack (`pnpm up`) so the inventory image builds with Nest. Then run `./api-tests/order-flow.sh` (it drives inventory), `pnpm test:e2e`, and stop the container (`docker compose -f infra/docker-compose.yml stop inventory-service`), checking it exits 0.
+
 ## Learnings
 
 <!-- One line per non-obvious lesson, for later iterations. -->
+
+- Nest's `enableShutdownHooks` re-sends the signal after `app.close()` (exit 143) unless given `{ useProcessExit: true }`, which exits 0 as the Fastify `main.ts` did.
+- Each app's Dockerfile copies the `package.json` of every workspace package before `pnpm install --filter`. A migrated service needs `COPY packages/http/package.json packages/http/`, or the install quietly skips `@dop/http`'s dependencies (still exit 0).
+- A local SIGTERM check must not share RabbitMQ or Postgres with a running `pnpm up` stack: its outbox relay would publish the stack's rows. Use a fresh vhost (management API on 15672) and a schema (`?options=-c%20search_path%3D<schema>`), then remove both.
 
 - With `bodyParser: false`, body-parser leaves an empty JSON body `undefined`, so `parseJson` decides from the `Content-Type` header, not from `req.body`. Express builds its router during `NestFactory.create`, so routing settings go on the Express instance passed to `ExpressAdapter` (`createHttpApp`), not on the app afterwards. Express also answers HEAD with the first matching GET route, so a `@Head` route declared after a `GET :param` route is never reached.
 
