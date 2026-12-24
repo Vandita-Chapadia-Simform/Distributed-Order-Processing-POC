@@ -14,6 +14,8 @@ export const haltedHealthResponseSchema = z.object({
   reason: z.string().min(1),
 });
 
+export type HaltedHealthResponse = z.infer<typeof haltedHealthResponseSchema>;
+
 export * from './actor';
 export * from './envelope';
 export * from './inventory';

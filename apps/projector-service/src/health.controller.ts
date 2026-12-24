@@ -1,7 +1,6 @@
-import type { haltedHealthResponseSchema, HealthResponse } from '@dop/contracts';
+import type { HaltedHealthResponse, HealthResponse } from '@dop/contracts';
 import { ReplyError } from '@dop/http';
 import { Controller, Get, Inject } from '@nestjs/common';
-import type { z } from 'zod';
 import type { RunningProjector } from './projection';
 import { PROJECTORS, SERVICE_NAME } from './tokens';
 
@@ -18,7 +17,7 @@ export class HealthController {
     for (const p of this.projectors) {
       const halted = p.halted();
       if (halted) {
-        const body: z.output<typeof haltedHealthResponseSchema> = { status: 'halted', service: this.serviceName, reason: `${p.name}: ${halted.message}` };
+        const body: HaltedHealthResponse = { status: 'halted', service: this.serviceName, reason: `${p.name}: ${halted.message}` };
         throw new ReplyError(503, body);
       }
     }
