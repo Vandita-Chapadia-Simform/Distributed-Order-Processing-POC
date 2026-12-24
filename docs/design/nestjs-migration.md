@@ -1,6 +1,6 @@
 # Migrating the HTTP layer from Fastify to NestJS
 
-Status: proposed, for review. No application code has changed. Decision record: `docs/adr/0006-nestjs-for-http-layer.md`.
+Status: done. All six services moved (#31 to #36) and Fastify was removed (#37); this document is kept as the record of the analysis and the parity work. Decision record (accepted, with the changes made during the migration): `docs/adr/0006-nestjs-for-http-layer.md`. Decisions taken step by step: `scripts/ralph/progress.md`.
 
 ## 1. Goal and scope
 
@@ -131,7 +131,7 @@ Each step is one PR that closes its own issue and passes `pnpm lint && pnpm type
 5. **projector-service** (six routes, `Retry-After`, 503 health, 409 rebuild conflict, multiple projectors).
 6. **ops-api** (seven routes, operator header, shutdown order reversed).
 7. **order-service** (custom JSON parser, idempotency key, 422/409 mapping, largest runtime).
-8. **Cleanup.** Remove Fastify `registerDocs`, `undocumentedRoutes`, the Fastify dependencies, update `README.md`, `CLAUDE.md`, `design.md`, mark ADR 0006 accepted.
+8. **Cleanup.** Remove Fastify `registerDocs`, the Fastify branch of `undocumentedRoutes`, the Fastify dependencies, update `README.md`, `CLAUDE.md`, `design.md`, mark ADR 0006 accepted. Commit the SIGTERM check (`scripts/sigterm-check.sh`).
 
 Per service, in order: write or adapt tests to the helper (red against the Nest app, green against Fastify), build module and controllers, run the characterization suite and `api-tests/<service>.sh`, verify graceful shutdown (SIGTERM stops workers before HTTP, process exits 0, nothing left running).
 
@@ -141,7 +141,7 @@ Per service, in order: write or adapt tests to the helper (red against the Nest 
 - **Docs tests:** each app's `docs.test.ts` asserts the Nest route set equals the catalogue; a negative test registers an undocumented controller and expects failure.
 - **Integration tests:** existing suites stay on the real Compose infrastructure; only the app construction changes.
 - **E2E and demos:** `pnpm test:e2e`, `scripts/demo/run-all.sh` with the documented env, `api-tests/*.sh`, run by the user because the agent cannot use Docker.
-- **Shutdown:** per-service test or scripted check that SIGTERM drains workers first (where applicable), closes HTTP, then closes the pool and Redis.
+- **Shutdown:** `lifecycle.test.ts` per service pins the order (workers first where applicable, then HTTP, then the pool and Redis; a departure from #28, which asked for no lifecycle unit tests, because a scripted run cannot see the order); `scripts/sigterm-check.sh <service>` checks that the real process exits 0 and releases its port. Originally: a scripted check that SIGTERM drains workers first (where applicable), closes HTTP, then closes the pool and Redis.
 
 ## 7. Risks
 

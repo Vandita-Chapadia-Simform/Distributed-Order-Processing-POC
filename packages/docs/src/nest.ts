@@ -5,8 +5,8 @@ import { SwaggerModule, type OpenAPIObject } from '@nestjs/swagger';
 import { documentFor, type ServiceName } from './catalogue';
 
 /**
- * Serve the service's OpenAPI document verbatim at /openapi.json and Swagger UI at /docs, as `registerDocs` does
- * for Fastify. Call it before `init()` or `listen()`.
+ * Serve the service's OpenAPI document verbatim at /openapi.json and Swagger UI at /docs. Call it before `init()` or
+ * `listen()`.
  */
 export function setupDocs(app: INestApplication, service: ServiceName): void {
   const document = documentFor(service) as unknown as OpenAPIObject;

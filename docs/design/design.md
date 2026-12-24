@@ -15,7 +15,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 | Redis Streams | `orders.events`: domain events to consumer groups (`projector`, `notifications`, optional `analytics`); AOF on (`appendfsync everysec`: a crash can lose about a second of writes), never trimmed |
 | BullMQ | `payment-deadline` (order-service, delayed 30s) and `send-email` (notification-service) |
 | Reliability | Outbox per service, inbox per consumer, at-least-once everywhere |
-| Stack | Node + TS, pnpm workspaces, Fastify, Zod, pg + Kysely + SQL migrations, amqplib, ioredis, BullMQ, Vitest + Testcontainers |
+| Stack | Node + TS, pnpm workspaces, NestJS on Express, Zod, plain pg + SQL migrations, amqplib, ioredis, BullMQ, Vitest on the Compose infrastructure |
 
 ## 1. Services
 
