@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 
-export { configureHttp, createHttpApp } from './configure';
+export { configureHttp, createHttpApp, type HttpOptions } from './configure';
+export type { JsonBodyMode } from './body';
 export { HttpErrorFilter, ReplyError } from './errors';
 export { ZodValidationPipe } from './validation';

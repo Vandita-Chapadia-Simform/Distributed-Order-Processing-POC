@@ -79,7 +79,7 @@ apps/<service>/src/
   - The Nest `undocumentedRoutes` reads `ModulesContainer`, the container `DiscoveryService` reads, so services need not import `DiscoveryModule`.
   - `createHttpApp(module)` creates the app with `bodyParser: false` and applies `configureHttp`.
   - `@nestjs/testing` and `supertest` are not added.
-  - The behaviours awaiting gate G2 (415s, strict routing, OPTIONS, Fastify's default JSON errors) are not in `configureHttp` yet.
+  - Gate G2 (2026-12-24) chose exact Fastify parity for every open row. `createHttpApp(module, { json })` builds the Express instance with strict, case-sensitive routing. `configureHttp` answers OPTIONS with 404 and reads bodies through `fastifyBody` (`packages/http/src/body.ts`).
 
 ### 3.3 Compatibility matrix
 
@@ -88,18 +88,18 @@ Parity means same status, same body including key order, same `Content-Type`. In
 | Case | Fastify today | Nest default | Plan | Impact |
 |---|---|---|---|---|
 | Unmatched route | 404 `{"message":"Route GET:/x not found","error":"Not Found","statusCode":404}` | `Cannot GET /x` | `HttpErrorFilter` / not-found handling reproduces Fastify body | none expected |
-| Unmatched method on a known path (OPTIONS included) | 404, same body as an unmatched route, e.g. `Route OPTIONS:/health not found` | 404, different body | same filter | none |
-| Malformed JSON | order-service (custom parser): 400 `{"statusCode":400,"error":"Bad Request","message":<V8 JSON.parse message>}`. projector and ops-api (Fastify's parser): 400 `{"statusCode":400,"code":"FST_ERR_CTP_INVALID_JSON_BODY","error":"Bad Request","message":"Body is not valid JSON but content-type is set to 'application/json'"}` | 400, Express body-parser body | custom raw-body parser using `JSON.parse` | same message text |
-| Empty JSON body | order-service: read as `{}`. projector and ops-api: 400 `{"statusCode":400,"code":"FST_ERR_CTP_EMPTY_JSON_BODY","error":"Bad Request","message":"Body cannot be empty when content-type is set to 'application/json'"}`. No body and no `Content-Type` reaches the route everywhere | body-parser `{}` for empty; `undefined` body on some paths | explicit parser | none |
-| Unsupported content type | 415 `{"statusCode":415,"code":"FST_ERR_CTP_INVALID_MEDIA_TYPE","error":"Unsupported Media Type","message":"Unsupported Media Type"}` (e.g. form-urlencoded, XML). `text/plain` is accepted and the body reaches the route as a string | Nest accepts and ignores body | recorded in PR 0; replicate if cheap, else listed here | to decide after PR 0 |
+| Unmatched method on a known path (OPTIONS included) | 404, same body as an unmatched route, e.g. `Route OPTIONS:/health not found` | 404, different body | `HttpErrorFilter`; OPTIONS answered 404 by `configureHttp` before Express can answer it | none |
+| Malformed JSON | order-service (custom parser): 400 `{"statusCode":400,"error":"Bad Request","message":<V8 JSON.parse message>}`. projector and ops-api (Fastify's parser): 400 `{"statusCode":400,"code":"FST_ERR_CTP_INVALID_JSON_BODY","error":"Bad Request","message":"Body is not valid JSON but content-type is set to 'application/json'"}` | 400, Express body-parser body | `fastifyBody`: `json: 'lenient'` (order-service) or `'strict'` (the rest, `secure-json-parse` as Fastify uses it), same codes and messages | none (G2, 2026-12-24) |
+| Empty JSON body | order-service: read as `{}`. projector and ops-api: 400 `{"statusCode":400,"code":"FST_ERR_CTP_EMPTY_JSON_BODY","error":"Bad Request","message":"Body cannot be empty when content-type is set to 'application/json'"}`. No body and no `Content-Type` reaches the route everywhere | body-parser `{}` for empty; `undefined` body on some paths | `fastifyBody`, per service as above | none (G2, 2026-12-24) |
+| Unsupported content type | 415 `{"statusCode":415,"code":"FST_ERR_CTP_INVALID_MEDIA_TYPE","error":"Unsupported Media Type","message":"Unsupported Media Type"}` (e.g. form-urlencoded, XML). `text/plain` is accepted and the body reaches the route as a string | Nest accepts and ignores body | `fastifyBody` reproduces it: 415 with the literal code for any type but JSON and `text/plain`, and for a body with no `Content-Type`; 413 `FST_ERR_CTP_BODY_TOO_LARGE` over 1 MiB | none (G2, 2026-12-24) |
 | Validation failure | `{ error: 'invalid_request', issues }`, 400 | n/a | `ZodValidationPipe` | none |
 | Thrown error / 500 | 500 `{"statusCode":500,"error":"Internal Server Error","message":<the error's message>}` | Nest 500 body | filter | none |
 | `X-Powered-By` | absent | `Express` | `disable('x-powered-by')` | none |
 | `Retry-After` on projector 404 | set | n/a | `res.header` in controller | none |
-| Trailing slash, case sensitivity, HEAD | Strict: a trailing slash or other case is the unmatched-route 404. HEAD on any GET route answers the GET's status and headers (`Retry-After` included) with an empty body | Express defaults (non-strict) | recorded in PR 0; differences listed here | to decide after PR 0 |
+| Trailing slash, case sensitivity, HEAD | Strict: a trailing slash or other case is the unmatched-route 404. HEAD on any GET route answers the GET's status and headers (`Retry-After` included) with an empty body | Express defaults (non-strict) | `createHttpApp` turns on Express `strict routing` and `case sensitive routing`; Express answers HEAD from the GET route | none (G2, 2026-12-24) |
 | `/docs` UI paths and redirect | `@fastify/swagger-ui` | `SwaggerModule` | accept path equality for `/docs` and `/openapi.json`; asset paths may differ | UI-internal only |
 
-The "Fastify today" column is pinned by the step 0 characterization tests, `apps/*/src/http-parity.test.ts` (every JSON response has `Content-Type: application/json; charset=utf-8`; a 204 has none). Rows marked "to decide", and the per-service parser differences above, are still open: each needs your sign-off (gate G2 in `scripts/ralph/progress.md`) before the affected service migrates.
+The "Fastify today" column is pinned by the step 0 characterization tests, `apps/*/src/http-parity.test.ts` (every JSON response has `Content-Type: application/json; charset=utf-8`; a 204 has none). Gate G2 (2026-12-24) resolved every row marked "to decide" and the per-service parser differences as exact parity. Any new difference still needs sign-off before the affected service migrates.
 
 ## 4. Affected-file inventory
 

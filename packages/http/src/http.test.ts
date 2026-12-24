@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Module, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Module, Param, Post, Res } from '@nestjs/common';
 import { createTestApp, httpShape, internalError, JSON_CONTENT_TYPE, jsonShape, routeNotFound, type TestApp } from '@dop/testing';
 import type { Response } from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -37,6 +37,17 @@ class ThingsController {
     return { body: body ?? null };
   }
 
+  /** Echoes the body even on GET, to show it is ignored there. */
+  @Get('echo')
+  echoGet(@Body() body: unknown) {
+    return { body: body ?? null };
+  }
+
+  @Delete('echo')
+  echoDelete(@Body() body: unknown) {
+    return { body: body ?? null };
+  }
+
   @Get('fails')
   fails() {
     throw new Error('store unreachable');
@@ -62,11 +73,18 @@ class ThingsController {
 @Module({ controllers: [HealthController, ThingsController] })
 class TestModule {}
 
+/** order-service's JSON rule. */
 let app: TestApp;
+/** Fastify's own JSON parser, as projector-service and ops-api have it. */
+let strict: TestApp;
 beforeAll(async () => {
-  app = await createTestApp(createHttpApp(TestModule));
+  app = await createTestApp(createHttpApp(TestModule, { json: 'lenient' }));
+  strict = await createTestApp(createHttpApp(TestModule));
 });
-afterAll(() => app.close());
+afterAll(async () => {
+  await app.close();
+  await strict.close();
+});
 
 const json = { 'content-type': 'application/json' };
 
@@ -78,6 +96,21 @@ describe('configureHttp', () => {
   it("answers an unmatched route with Fastify's 404 body", async () => {
     expect(httpShape(await app.inject({ method: 'GET', url: '/nope' }))).toEqual(routeNotFound('GET', '/nope'));
     expect(httpShape(await app.inject({ method: 'POST', url: '/health' }))).toEqual(routeNotFound('POST', '/health'));
+  });
+
+  it('puts the raw URL, query included, in the 404 message', async () => {
+    expect(httpShape(await app.inject({ method: 'GET', url: '/nope?x=1' }))).toEqual(routeNotFound('GET', '/nope?x=1'));
+  });
+
+  it('matches paths strictly: a trailing slash or other case is 404', async () => {
+    expect(httpShape(await app.inject({ method: 'GET', url: '/health/' }))).toEqual(routeNotFound('GET', '/health/'));
+    expect(httpShape(await app.inject({ method: 'GET', url: '/HEALTH' }))).toEqual(routeNotFound('GET', '/HEALTH'));
+    expect(httpShape(await app.inject({ method: 'GET', url: `/Things/${thingId}` }))).toEqual(routeNotFound('GET', `/Things/${thingId}`));
+  });
+
+  it('answers OPTIONS with 404, on a known path too', async () => {
+    expect(httpShape(await app.inject({ method: 'OPTIONS', url: '/health' }))).toEqual(routeNotFound('OPTIONS', '/health'));
+    expect(httpShape(await app.inject({ method: 'OPTIONS', url: '/nope' }))).toEqual(routeNotFound('OPTIONS', '/nope'));
   });
 
   it('answers HEAD on a GET route with the same status and Content-Type and no body', async () => {
@@ -94,7 +127,7 @@ describe('configureHttp', () => {
     expect(res.headers['retry-after']).toBe('1');
   });
 
-  describe('JSON bodies (order-service rule)', () => {
+  describe('JSON bodies (lenient: order-service rule)', () => {
     it('answers malformed JSON with 400 and the JSON.parse message', async () => {
       expect(httpShape(await app.inject({ method: 'POST', url: '/things/echo', headers: json, payload: '{bad' }))).toEqual(
         jsonShape(400, { statusCode: 400, error: 'Bad Request', message: "Expected property name or '}' in JSON at position 1 (line 1 column 2)" }),
@@ -112,6 +145,79 @@ describe('configureHttp', () => {
 
     it('leaves the body undefined when there is none and no Content-Type', async () => {
       expect(httpShape(await app.inject({ method: 'POST', url: '/things/echo' }))).toEqual(jsonShape(201, { body: null }));
+    });
+  });
+
+  describe('request bodies, either JSON mode', () => {
+    const unsupported = jsonShape(415, { statusCode: 415, code: 'FST_ERR_CTP_INVALID_MEDIA_TYPE', error: 'Unsupported Media Type', message: 'Unsupported Media Type' });
+
+    it('passes a text/plain body through as a string', async () => {
+      for (const target of [app, strict]) {
+        const headers = { 'content-type': 'text/plain' };
+        expect(httpShape(await target.inject({ method: 'POST', url: '/things/echo', headers, payload: 'hi' }))).toEqual(jsonShape(201, { body: 'hi' }));
+        expect(httpShape(await target.inject({ method: 'POST', url: '/things/echo', headers, payload: '' }))).toEqual(jsonShape(201, { body: '' }));
+      }
+    });
+
+    it('answers an unsupported content type with 415, even with an empty body', async () => {
+      for (const target of [app, strict]) {
+        for (const payload of ['<x/>', '']) {
+          const res = await target.inject({ method: 'POST', url: '/things/echo', headers: { 'content-type': 'application/xml' }, payload });
+          expect(httpShape(res)).toEqual(unsupported);
+        }
+        const form = await target.inject({ method: 'DELETE', url: '/things/echo', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'a=1' });
+        expect(httpShape(form)).toEqual(unsupported);
+      }
+    });
+
+    it('answers a body without a Content-Type with 415', async () => {
+      for (const target of [app, strict]) {
+        expect(httpShape(await target.inject({ method: 'POST', url: '/things/echo', payload: 'abc' }))).toEqual(unsupported);
+      }
+    });
+
+    it('ignores the body of a GET', async () => {
+      for (const target of [app, strict]) {
+        const res = await target.inject({ method: 'GET', url: '/things/echo', headers: { 'content-type': 'application/xml' }, payload: '<x/>' });
+        expect(httpShape(res)).toEqual(jsonShape(200, { body: null }));
+      }
+    });
+
+    it('accepts the media type in any case', async () => {
+      for (const target of [app, strict]) {
+        const res = await target.inject({ method: 'POST', url: '/things/echo', headers: { 'content-type': 'APPLICATION/JSON' }, payload: '{"a":1}' });
+        expect(httpShape(res)).toEqual(jsonShape(201, { body: { a: 1 } }));
+      }
+    });
+
+    it('answers a body over 1 MiB with 413', async () => {
+      for (const target of [app, strict]) {
+        const res = await target.inject({ method: 'POST', url: '/things/echo', headers: json, payload: `"${'x'.repeat(1024 * 1024)}"` });
+        expect(httpShape(res)).toEqual(jsonShape(413, { statusCode: 413, code: 'FST_ERR_CTP_BODY_TOO_LARGE', error: 'Payload Too Large', message: 'Request body is too large' }));
+      }
+    });
+  });
+
+  describe("JSON bodies (strict: Fastify's parser)", () => {
+    const invalid = jsonShape(400, { statusCode: 400, code: 'FST_ERR_CTP_INVALID_JSON_BODY', error: 'Bad Request', message: "Body is not valid JSON but content-type is set to 'application/json'" });
+
+    it('answers malformed JSON with 400 FST_ERR_CTP_INVALID_JSON_BODY', async () => {
+      expect(httpShape(await strict.inject({ method: 'POST', url: '/things/echo', headers: json, payload: '{bad' }))).toEqual(invalid);
+    });
+
+    it('refuses a __proto__ or constructor.prototype key as invalid JSON', async () => {
+      expect(httpShape(await strict.inject({ method: 'POST', url: '/things/echo', headers: json, payload: '{"__proto__":{"x":1}}' }))).toEqual(invalid);
+      expect(httpShape(await strict.inject({ method: 'POST', url: '/things/echo', headers: json, payload: '{"constructor":{"prototype":{"x":1}}}' }))).toEqual(invalid);
+    });
+
+    it('answers an empty JSON body with 400 FST_ERR_CTP_EMPTY_JSON_BODY', async () => {
+      expect(httpShape(await strict.inject({ method: 'DELETE', url: '/things/echo', headers: json, payload: '' }))).toEqual(
+        jsonShape(400, { statusCode: 400, code: 'FST_ERR_CTP_EMPTY_JSON_BODY', error: 'Bad Request', message: "Body cannot be empty when content-type is set to 'application/json'" }),
+      );
+    });
+
+    it('reaches the route with no body and no Content-Type', async () => {
+      expect(httpShape(await strict.inject({ method: 'POST', url: '/things/echo' }))).toEqual(jsonShape(201, { body: null }));
     });
   });
 
