@@ -2,14 +2,13 @@ import { cancelOrderRequestSchema, type CancelOrderResponse } from '@dop/contrac
 import { ReplyError, ZodValidationPipe } from '@dop/http';
 import { Body, Controller, Headers, HttpCode, Inject, Param, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { z } from 'zod';
 import type { CancelOrderUseCase } from './cancel-order';
 import { customerIdFrom } from './customer';
 import { DomainError } from './domain/order';
 import { ConcurrencyError } from './eventstore';
+import { orderIdParam } from './order-id';
 import { CANCEL_ORDER } from './tokens';
 
-const orderId = new ZodValidationPipe(z.object({ id: z.uuid() }), () => ({ error: 'invalid_order_id' }));
 const cancelBody = new ZodValidationPipe(cancelOrderRequestSchema);
 
 /** What each domain refusal of a cancel answers. */
@@ -28,12 +27,13 @@ export class CancelOrderController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ): Promise<CancelOrderResponse> {
-    const { id } = orderId.transform(rawParams);
+    const { id } = orderIdParam.transform(rawParams);
     // A cancel needs no body: none at all reads as an empty request.
     const { reason } = cancelBody.transform(body ?? {});
     const customerId = customerIdFrom(customer);
     try {
-      return { orderId: (await this.cancelOrder({ orderId: id, reason, ...(customerId ? { customerId } : {}) })).orderId };
+      const { orderId } = await this.cancelOrder({ orderId: id, reason, ...(customerId ? { customerId } : {}) });
+      return { orderId };
     } catch (err) {
       if (err instanceof DomainError) throw new ReplyError(statusOf(err), { error: err.code, message: err.message });
       // The order kept changing under every attempt: nothing was recorded, so the caller can simply try again.

@@ -1,4 +1,3 @@
-import type { EventEnvelope } from '@dop/contracts';
 import type { Pool } from '@dop/db';
 import { setupDocs } from '@dop/docs';
 import { createHttpApp } from '@dop/http';
@@ -6,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Redis } from 'ioredis';
 import { AppModule } from './app.module';
 import type { CancelOrderUseCase } from './cancel-order';
+import type { ReadEvents } from './eventstore';
 import type { PlaceOrderUseCase } from './place-order';
 import type { RunningOrderRuntime } from './runtime';
 
@@ -25,7 +25,7 @@ export interface AppOptions {
   placeOrder?: PlaceOrderUseCase;
   cancelOrder?: CancelOrderUseCase;
   /** Reads the raw event stream of an order; enables `GET /admin/orders/:id/events`. */
-  readEvents?: (orderId: string) => Promise<EventEnvelope[]>;
+  readEvents?: ReadEvents;
   /** What the app closes on shutdown. Tests pass use cases and leave this out. */
   runtime?: OrderServiceRuntime;
 }
