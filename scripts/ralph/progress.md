@@ -35,7 +35,6 @@ Status values: `todo`, `in-progress`, `done` (done means code-complete on the br
 
 <!-- The loop lists checks it cannot run: e2e, api-tests, demos and shutdown checks on a rebuilt stack. -->
 
-- Step 0: run the full `pnpm test` with `pnpm infra:up`. The iteration ran lint, typecheck, boundaries and `pnpm test:unit` (217 passed) with the infrastructure down. No production code changed, so the integration suites should be unaffected.
 - Step 0, for G2: decide the plan for these section 3.3 findings before step 2.
   - Unsupported content type: Fastify answers 415 (`FST_ERR_CTP_INVALID_MEDIA_TYPE`) and accepts `text/plain` as a string. Replicate in Nest, or accept the difference?
   - Trailing slash and case: Fastify is strict (404). Express is not by default. Turn on `strict` and `caseSensitive` routing in `configureHttp`, or accept?
