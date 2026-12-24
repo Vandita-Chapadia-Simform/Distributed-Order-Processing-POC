@@ -1,4 +1,3 @@
-import type { Pool } from '@dop/db';
 import { describe, expect, it } from 'vitest';
 import { buildApp, type NotificationRuntime } from './app';
 
@@ -7,10 +6,10 @@ describe('notification-service shutdown', () => {
     const steps: string[] = [];
     const step = (name: string) => async () => void steps.push(name);
     const runtime: NotificationRuntime = {
-      notifier: { stop: step('notifier stopped'), done: new Promise(() => undefined) },
+      notifier: { stop: step('notifier stopped') },
       worker: { close: step('worker closed') },
       queue: { close: step('queue closed') },
-      pool: { end: step('pool ended') } as unknown as Pool,
+      pool: { end: step('pool ended') },
       streamRedis: { disconnect: () => void steps.push('stream redis disconnected') },
       bullConnection: { disconnect: () => void steps.push('bull redis disconnected') },
     };

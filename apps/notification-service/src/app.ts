@@ -8,16 +8,15 @@ import type { Redis } from 'ioredis';
 import { AppModule } from './app.module';
 import type { RunningNotifier } from './notifier';
 
-/** What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order. */
+/**
+ * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`NotificationLifecycle`
+ * holds the order). Each part is typed as only what shutdown calls on it.
+ */
 export interface NotificationRuntime {
-  /** Stopped first: the Stream consumer, so no new email jobs are queued. */
-  notifier: RunningNotifier;
-  /** Closed second: the BullMQ worker finishes the send in flight. */
+  notifier: Pick<RunningNotifier, 'stop'>;
   worker: Pick<Worker<SendEmailJob>, 'close'>;
-  /** Closed third, still before the HTTP server closes. */
   queue: Pick<Queue<SendEmailJob>, 'close'>;
-  /** Ended after the HTTP server closes, then both Redis connections disconnect. */
-  pool: Pool;
+  pool: Pick<Pool, 'end'>;
   streamRedis: Pick<Redis, 'disconnect'>;
   bullConnection: Pick<Redis, 'disconnect'>;
 }

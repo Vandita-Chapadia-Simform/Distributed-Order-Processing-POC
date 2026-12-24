@@ -1,8 +1,6 @@
-import type { Pool } from '@dop/db';
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleDestroy } from '@nestjs/common';
 import type { NotificationRuntime } from './app';
-import type { RunningNotifier } from './notifier';
-import { BULL_CONNECTION, EMAIL_QUEUE, EMAIL_WORKER, NOTIFIER, POOL, STREAM_REDIS } from './tokens';
+import { RUNTIME } from './tokens';
 
 /**
  * Keeps today's shutdown order (docs/design/nestjs-migration.md, section 2.4): the notifier, the BullMQ worker and
@@ -11,24 +9,17 @@ import { BULL_CONNECTION, EMAIL_QUEUE, EMAIL_WORKER, NOTIFIER, POOL, STREAM_REDI
  */
 @Injectable()
 export class NotificationLifecycle implements OnModuleDestroy, OnApplicationShutdown {
-  constructor(
-    @Inject(NOTIFIER) private readonly notifier: RunningNotifier,
-    @Inject(EMAIL_WORKER) private readonly worker: NotificationRuntime['worker'],
-    @Inject(EMAIL_QUEUE) private readonly queue: NotificationRuntime['queue'],
-    @Inject(POOL) private readonly pool: Pool,
-    @Inject(STREAM_REDIS) private readonly streamRedis: NotificationRuntime['streamRedis'],
-    @Inject(BULL_CONNECTION) private readonly bullConnection: NotificationRuntime['bullConnection'],
-  ) {}
+  constructor(@Inject(RUNTIME) private readonly runtime: NotificationRuntime) {}
 
   async onModuleDestroy(): Promise<void> {
-    await this.notifier.stop();
-    await this.worker.close();
-    await this.queue.close();
+    await this.runtime.notifier.stop();
+    await this.runtime.worker.close();
+    await this.runtime.queue.close();
   }
 
   async onApplicationShutdown(): Promise<void> {
-    await this.pool.end();
-    this.streamRedis.disconnect();
-    this.bullConnection.disconnect();
+    await this.runtime.pool.end();
+    this.runtime.streamRedis.disconnect();
+    this.runtime.bullConnection.disconnect();
   }
 }
