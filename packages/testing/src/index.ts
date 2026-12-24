@@ -113,3 +113,5 @@ export async function waitForDeadLetter<M extends { content: Buffer }>(
     }
   }, timeoutMs, 20);
 }
+
+export * from './http';
