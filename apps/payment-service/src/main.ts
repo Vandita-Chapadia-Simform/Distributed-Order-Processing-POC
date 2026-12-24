@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
 import { connectRabbit, parseRetryDelays, systemTopology } from '@dop/messaging';
@@ -43,16 +44,9 @@ const payment = await startPayment({
   onLost: exitOnLostBroker,
 });
 
-const app = buildApp({ serviceName: 'payment-service' });
+const app = await buildApp({ serviceName: 'payment-service', runtime: { payment, pool } });
+// On SIGTERM or SIGINT, app.close() stops the runtime, closes HTTP and ends the pool (PaymentLifecycle), then exits 0.
+app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 
-const shutdown = async () => {
-  await payment.stop();
-  await app.close();
-  await pool.end();
-  process.exit(0);
-};
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-
-await app.listen({ port: config.PORT, host: config.HOST });
+await app.listen(config.PORT, config.HOST);
 console.log(`payment-service listening on ${config.HOST}:${config.PORT}`);
