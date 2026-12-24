@@ -264,6 +264,8 @@ describe('the email provider is down', () => {
     expect(await queue.getJob(second.eventId)).toBeDefined();
     smtpUp = true;
     await waitFor(async () => (await mailTo(b.to)).length === 1, 15_000);
+    // Both jobs are retrying: wait for a's email too, so no attempt is left to count as a send in the next test.
+    await waitFor(async () => (await mailTo(a.to)).length === 1, 15_000);
   });
 });
 
