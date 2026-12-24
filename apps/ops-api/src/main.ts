@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { PAYMENT_DEADLINE_QUEUE, SEND_EMAIL_QUEUE } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { connectRabbit, declareTopology, parseRetryDelays, systemTopology } from '@dop/messaging';
@@ -44,18 +45,10 @@ const ops = createOps({
   ],
   bullConnection,
 });
-const app = buildApp({ serviceName: 'ops-api', ops });
+const app = await buildApp({ serviceName: 'ops-api', ops, runtime: { ops, rabbit, redis, bullConnection } });
+// On SIGTERM or SIGINT, app.close() closes HTTP, then ops, RabbitMQ and both Redis connections (OpsLifecycle), then
+// exits 0.
+app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 
-const shutdown = async () => {
-  await app.close();
-  await ops.close();
-  await rabbit.close();
-  redis.disconnect();
-  bullConnection.disconnect();
-  process.exit(0);
-};
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-
-await app.listen({ port: config.PORT, host: config.HOST });
+await app.listen(config.PORT, config.HOST);
 console.log(`ops-api listening on ${config.HOST}:${config.PORT}`);

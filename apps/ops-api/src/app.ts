@@ -1,77 +1,36 @@
-import { OPERATOR_HEADER, type HealthResponse } from '@dop/contracts';
-import { registerDocs } from '@dop/docs';
-import Fastify from 'fastify';
-import { z } from 'zod';
+import { setupDocs } from '@dop/docs';
+import { createHttpApp } from '@dop/http';
+import type { Rabbit } from '@dop/messaging';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Redis } from 'ioredis';
+import { AppModule } from './app.module';
 import type { Ops } from './ops';
+
+/**
+ * What `main.ts` has already started, handed to Nest to close after HTTP (plan section 2.4; `OpsLifecycle` holds the
+ * order). Each part is typed as only what shutdown calls on it.
+ */
+export interface OpsRuntime {
+  ops: Pick<Ops, 'close'>;
+  rabbit: Pick<Rabbit, 'close'>;
+  redis: Pick<Redis, 'disconnect'>;
+  bullConnection: Pick<Redis, 'disconnect'>;
+}
 
 export interface AppOptions {
   serviceName: string;
+  /** The Operator's tools. Without them only `/health` is registered. */
   ops?: Ops;
+  /**
+   * What the app closes on shutdown. Separate from `ops`, which the routes only call: tests pass that and close it
+   * themselves, and leave this out.
+   */
+  runtime?: OpsRuntime;
 }
 
-const itemParams = z.object({ queue: z.string().min(1), id: z.string().min(1) });
-const queueQuery = z.object({ queue: z.string().min(1).optional() });
-const limitQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
-
-export function buildApp({ serviceName, ops }: AppOptions) {
-  const app = Fastify({ logger: false });
-  registerDocs(app, 'ops-api'); // first, so it sees every route below
-
-  app.get('/health', async (): Promise<HealthResponse> => ({ status: 'ok', service: serviceName }));
-  if (!ops) return app;
-
-  /** The operator who asked: every change is recorded against them, so a request without one is refused. */
-  const operatorOf = (headers: Record<string, unknown>) => {
-    const raw = headers[OPERATOR_HEADER];
-    const id = typeof raw === 'string' ? raw.trim() : '';
-    return id === '' ? undefined : { kind: 'operator' as const, id };
-  };
-  const needOperator = { error: 'operator_required', message: `Send the operator as the ${OPERATOR_HEADER} header` };
-
-  app.get('/dead-letters', async (req, reply) => {
-    const query = queueQuery.safeParse(req.query);
-    if (!query.success) return reply.code(400).send({ error: 'invalid_query' });
-    if (query.data.queue !== undefined && !ops.knows(query.data.queue)) return reply.code(404).send({ error: 'unknown_queue' });
-    return { deadLetters: await ops.list(query.data.queue) };
-  });
-
-  app.post('/dead-letters/replay', async (req, reply) => {
-    const operator = operatorOf(req.headers);
-    if (!operator) return reply.code(400).send(needOperator);
-    const query = queueQuery.safeParse(req.query);
-    if (!query.success) return reply.code(400).send({ error: 'invalid_query' });
-    if (query.data.queue !== undefined && !ops.knows(query.data.queue)) return reply.code(404).send({ error: 'unknown_queue' });
-    return ops.replayAll(operator, query.data.queue);
-  });
-
-  app.post('/dead-letters/:queue/:id/replay', async (req, reply) => {
-    const operator = operatorOf(req.headers);
-    if (!operator) return reply.code(400).send(needOperator);
-    const params = itemParams.safeParse(req.params);
-    if (!params.success) return reply.code(400).send({ error: 'invalid_params' });
-    if (!ops.knows(params.data.queue)) return reply.code(404).send({ error: 'unknown_queue' });
-    const outcome = await ops.replay(params.data.queue, params.data.id, operator);
-    if (!outcome) return reply.code(404).send({ error: 'dead_letter_not_found' });
-    const body = { replayed: outcome.outcome === 'replayed' ? 1 : 0, refused: outcome.outcome === 'refused' ? 1 : 0, results: [outcome] };
-    return reply.code(outcome.outcome === 'replayed' ? 200 : 409).send(body);
-  });
-
-  app.delete('/dead-letters/:queue/:id', async (req, reply) => {
-    const operator = operatorOf(req.headers);
-    if (!operator) return reply.code(400).send(needOperator);
-    const params = itemParams.safeParse(req.params);
-    if (!params.success) return reply.code(400).send({ error: 'invalid_params' });
-    if (!(await ops.discard(params.data.queue, params.data.id, operator))) return reply.code(404).send({ error: 'dead_letter_not_found' });
-    return reply.code(204).send();
-  });
-
-  app.get('/stats', async () => ops.stats());
-
-  app.get('/audit', async (req, reply) => {
-    const query = limitQuery.safeParse(req.query);
-    if (!query.success) return reply.code(400).send({ error: 'invalid_query' });
-    return { entries: await ops.audit(query.data.limit) };
-  });
-
+/** The service's Nest application, not yet listening: `main.ts` listens, tests drive it through `createTestApp`. */
+export async function buildApp(options: AppOptions): Promise<NestExpressApplication> {
+  const app = await createHttpApp(AppModule.register(options));
+  setupDocs(app, 'ops-api');
   return app;
 }

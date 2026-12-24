@@ -152,6 +152,20 @@ describe('serving the docs from a Nest app', () => {
     }
   }
 
+  /** Parameters written `{:id}`, as services do so that an empty segment matches as it did under Fastify. */
+  @Controller('customers')
+  class OptionalParamsController {
+    @Get('{:id}/stats')
+    stats() {
+      return 'ok';
+    }
+
+    @Get('{:id}/secret')
+    secret() {
+      return 'ok';
+    }
+  }
+
   const nestApp = async (controllers: (new () => object)[]): Promise<INestApplication> => {
     @Module({ controllers })
     class DocsTestModule {}
@@ -181,6 +195,12 @@ describe('serving the docs from a Nest app', () => {
   it('lists controller routes that the document does not describe, with :params as {params}', async () => {
     const app = await createTestApp(nestApp([HealthController, OrdersController, SecretController]));
     expect(undocumentedRoutes(app.app, 'projector-service').sort()).toEqual(['DELETE /orders/{id}', 'GET /secret', 'POST /admin/read-models/{name}/rebuild-now']);
+    await app.close();
+  });
+
+  it('reads {:params} as {params} too', async () => {
+    const app = await createTestApp(nestApp([OptionalParamsController]));
+    expect(undocumentedRoutes(app.app, 'projector-service')).toEqual(['GET /customers/{id}/secret']);
     await app.close();
   });
 });

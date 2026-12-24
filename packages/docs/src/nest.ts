@@ -15,9 +15,9 @@ export function setupDocs(app: INestApplication, service: ServiceName): void {
 
 const paths = (value: unknown): string[] => (Array.isArray(value) ? value : [value ?? '']).map(String);
 
-/** `/orders/:id` as OpenAPI writes it: `/orders/{id}`. */
+/** `/orders/:id`, or `/orders/{:id}` (a parameter that may be empty), as OpenAPI writes it: `/orders/{id}`. */
 const openApiPath = (prefix: string, path: string) =>
-  ('/' + [prefix, path].map((p) => p.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/')).replace(/:([A-Za-z_]+)/g, '{$1}');
+  ('/' + [prefix, path].map((p) => p.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/')).replace(/\{?:([A-Za-z_]+)\}?/g, '{$1}');
 
 /**
  * Every route the app's controllers declare, as `METHOD /path`. The docs routes `setupDocs` adds are not

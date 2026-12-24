@@ -12,7 +12,7 @@ const customerParam = z.object({ id: z.string().trim().min(1) });
 export class CustomersController {
   constructor(@Inject(POOL) private readonly pool: Pool) {}
 
-  @Get(':id/stats')
+  @Get('{:id}/stats')
   async stats(@Param(new ZodValidationPipe(customerParam, () => ({ error: 'invalid_customer_id' }))) { id }: z.output<typeof customerParam>): Promise<CustomerStats> {
     const stats = await readCustomerStats(this.pool, id);
     if (!stats) throw new ReplyError(404, { error: 'not_found', message: 'No orders seen for this customer' });
