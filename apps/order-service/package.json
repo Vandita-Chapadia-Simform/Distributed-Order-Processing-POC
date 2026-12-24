@@ -13,19 +13,25 @@
     "@dop/contracts": "workspace:*",
     "@dop/db": "workspace:*",
     "@dop/docs": "workspace:*",
+    "@dop/http": "workspace:*",
     "@dop/messaging": "workspace:*",
     "@dop/outbox": "workspace:*",
     "@dop/streams": "workspace:*",
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
     "bullmq": "^6.7.14",
-    "fastify": "^5.12.9",
     "ioredis": "^6.1.1",
     "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
     "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@dop/testing": "workspace:*",
     "@types/amqplib": "^2.2.1",
+    "@types/express": "^5.0.6",
     "@types/pg": "^8.23.1"
   }
 }

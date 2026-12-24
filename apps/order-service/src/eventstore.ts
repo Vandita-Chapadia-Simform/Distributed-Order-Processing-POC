@@ -99,6 +99,9 @@ interface EventRow {
   payload: unknown;
 }
 
+/** Reads the raw event stream of an order, oldest first. */
+export type ReadEvents = (orderId: string) => Promise<EventEnvelope[]>;
+
 export async function readStream(db: Queryable, streamId: string): Promise<EventEnvelope[]> {
   const { rows } = await db.query<EventRow>('SELECT * FROM events WHERE stream_id = $1 ORDER BY version', [streamId]);
   return rows.map((r) => ({

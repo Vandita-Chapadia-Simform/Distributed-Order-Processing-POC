@@ -9,7 +9,7 @@ import {
 import { withTransaction } from '@dop/db';
 import { createRelay } from '@dop/outbox';
 import { publishEvent } from '@dop/streams';
-import { createTestDb, createTestRedis, testUrls, type TestDb, type TestRedis } from '@dop/testing';
+import { createTestApp, createTestDb, createTestRedis, testUrls, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { seedCatalogue } from './domain/catalogue';
@@ -21,17 +21,19 @@ import { createPlaceOrder } from './place-order';
 
 let db: TestDb;
 let rd: TestRedis;
-let app: ReturnType<typeof buildApp>;
+let app: TestApp;
 
 beforeAll(async () => {
   db = await createTestDb(testUrls.orders, orderMigrations());
   rd = createTestRedis();
-  app = buildApp({
-    serviceName: 'order-service',
-    placeOrder: createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue }),
-    cancelOrder: createCancelOrder({ pool: db.pool, catalogue: seedCatalogue }),
-    readEvents: (orderId) => readStream(db.pool, orderId),
-  });
+  app = await createTestApp(
+    buildApp({
+      serviceName: 'order-service',
+      placeOrder: createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue }),
+      cancelOrder: createCancelOrder({ pool: db.pool, catalogue: seedCatalogue }),
+      readEvents: (orderId) => readStream(db.pool, orderId),
+    }),
+  );
 });
 afterAll(async () => {
   await app.close();
@@ -243,12 +245,14 @@ describe('POST /orders/:id/cancel', () => {
 
   it('answers 503 with Retry-After, recording nothing, when the order changes under every attempt', async () => {
     const { orderId } = (await post(body)).json();
-    const busy = buildApp({
-      serviceName: 'order-service',
-      cancelOrder: async () => {
-        throw new ConcurrencyError(orderId, 1);
-      },
-    });
+    const busy = await createTestApp(
+      buildApp({
+        serviceName: 'order-service',
+        cancelOrder: async () => {
+          throw new ConcurrencyError(orderId, 1);
+        },
+      }),
+    );
     const res = await busy.inject({ method: 'POST', url: `/orders/${orderId}/cancel` });
     expect(res.statusCode).toBe(503);
     expect(res.headers['retry-after']).toBe('1');

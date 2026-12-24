@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { ORDER_EVENTS_STREAM } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
@@ -54,23 +55,16 @@ const runtime = await startOrderRuntime({
   onLost: exitOnLostBroker,
 });
 
-const app = buildApp({
+const app = await buildApp({
   serviceName: 'order-service',
   placeOrder: createPlaceOrder({ pool, catalogue: seedCatalogue }),
   cancelOrder: createCancelOrder({ pool, catalogue: seedCatalogue }),
   readEvents: (orderId) => readStream(pool, orderId),
+  runtime: { order: runtime, pool, redis, bullConnection },
 });
+// On SIGTERM or SIGINT, app.close() stops the runtime, closes HTTP, then ends the pool and both Redis connections
+// (OrderLifecycle), then exits 0.
+app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
 
-const shutdown = async () => {
-  await runtime.stop();
-  await app.close();
-  await pool.end();
-  redis.disconnect();
-  bullConnection.disconnect();
-  process.exit(0);
-};
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-
-await app.listen({ port: config.PORT, host: config.HOST });
+await app.listen(config.PORT, config.HOST);
 console.log(`order-service listening on ${config.HOST}:${config.PORT}`);
