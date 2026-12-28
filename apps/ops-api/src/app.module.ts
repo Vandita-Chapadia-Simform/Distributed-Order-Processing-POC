@@ -1,22 +1,19 @@
-import { Module, type DynamicModule, type Provider, type Type } from '@nestjs/common';
+import { serviceModule } from '@dop/http';
+import { Module, type DynamicModule } from '@nestjs/common';
 import type { AppOptions } from './app';
 import { DeadLettersController } from './dead-letters.controller';
-import { HealthController } from './health.controller';
-import { OpsLifecycle } from './lifecycle';
 import { ReportsController } from './reports.controller';
-import { OPS, RUNTIME, SERVICE_NAME } from './tokens';
+import { OPS } from './tokens';
+import { shutdownPlan } from './shutdown';
 
 @Module({})
 export class AppModule {
   static register({ serviceName, ops, runtime }: AppOptions): DynamicModule {
-    const providers: Provider[] = [{ provide: SERVICE_NAME, useValue: serviceName }];
-    const controllers: Type[] = [HealthController];
-    // The Operator's routes exist only with ops to serve them, as under Fastify: without, only /health.
-    if (ops) {
-      providers.push({ provide: OPS, useValue: ops });
-      controllers.push(DeadLettersController, ReportsController);
-    }
-    if (runtime) providers.push({ provide: RUNTIME, useValue: runtime }, OpsLifecycle);
-    return { module: AppModule, controllers, providers };
+    return serviceModule(AppModule, {
+      serviceName,
+      // The Operator's routes exist only with ops to serve them, as under Fastify: without, only /health.
+      routes: [{ provide: OPS, useValue: ops, controllers: [DeadLettersController, ReportsController] }],
+      shutdown: runtime && shutdownPlan(runtime),
+    });
   }
 }

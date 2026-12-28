@@ -454,6 +454,9 @@ importers:
 
   packages/http:
     dependencies:
+      '@dop/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@nestjs/common':
         specifier: ^12.7.6
         version: 12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -479,9 +482,6 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
-      '@dop/contracts':
-        specifier: workspace:*
-        version: link:../contracts
       '@dop/docs':
         specifier: workspace:*
         version: link:../docs

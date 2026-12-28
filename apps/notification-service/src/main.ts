@@ -4,6 +4,7 @@ import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
+import { closeOnSignals } from '@dop/http';
 import { buildApp } from './app';
 import { createEmailQueue, createMailer, startEmailWorker } from './email';
 import { notificationMigrations } from './migrations';
@@ -54,9 +55,8 @@ const app = await buildApp({
   serviceName: 'notification-service',
   runtime: { notifier, worker, queue, pool, streamRedis, bullConnection },
 });
-// On SIGTERM or SIGINT, app.close() stops the notifier, worker and queue, closes HTTP, then ends the pool and both
-// Redis connections (NotificationLifecycle), then exits 0.
-app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
+// On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.
+closeOnSignals(app);
 
 await app.listen(config.PORT, config.HOST);
 console.log(`notification-service listening on ${config.HOST}:${config.PORT}`);

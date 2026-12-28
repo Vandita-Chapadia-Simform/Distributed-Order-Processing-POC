@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Graceful-shutdown check for one service: run its real main.ts, wait for /health, send SIGTERM, then require exit
 # code 0 and a released port within SIGTERM_TIMEOUT seconds. The order of the shutdown steps is pinned by each app's
-# lifecycle.test.ts; this checks that the real process stops cleanly.
+# shutdown.test.ts; this checks that the real process stops cleanly.
 #
 #   scripts/sigterm-check.sh <service> [port]      e.g. scripts/sigterm-check.sh order-service
 #

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@dop/contracts": "workspace:*",
     "@nestjs/common": "^12.7.6",
     "@nestjs/core": "^12.7.6",
     "@nestjs/platform-express": "^12.7.6",
@@ -20,7 +21,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@dop/contracts": "workspace:*",
     "@dop/docs": "workspace:*",
     "@dop/testing": "workspace:*",
     "@types/express": "^5.0.6"

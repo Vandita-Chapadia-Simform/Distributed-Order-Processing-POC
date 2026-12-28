@@ -7,8 +7,8 @@ import { AppModule } from './app.module';
 import type { Ops } from './ops';
 
 /**
- * What `main.ts` has already started, handed to Nest to close after HTTP (plan section 2.4; `OpsLifecycle` holds the
- * order). Each part is typed as only what shutdown calls on it.
+ * What `main.ts` has already started, handed to Nest to close after HTTP (plan section 2.4; `shutdownPlan` in
+ * ./shutdown.ts holds the order). Each part is typed as only what shutdown calls on it.
  */
 export interface OpsRuntime {
   ops: Pick<Ops, 'close'>;

@@ -9,8 +9,8 @@ import { AppModule } from './app.module';
 import type { RunningNotifier } from './notifier';
 
 /**
- * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`NotificationLifecycle`
- * holds the order). Each part is typed as only what shutdown calls on it.
+ * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`shutdownPlan` in
+ * ./shutdown.ts holds the order). Each part is typed as only what shutdown calls on it.
  */
 export interface NotificationRuntime {
   notifier: Pick<RunningNotifier, 'stop'>;
