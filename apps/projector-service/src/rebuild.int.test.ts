@@ -221,7 +221,9 @@ describe('the admin API of the read models', () => {
 
 describe('a second read model through a new consumer group', () => {
   it('replays all of history from the start of the Stream, without touching the first read model or the write side', async () => {
-    const stats = async (id: string) => (await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool }))).inject({ method: 'GET', url: `/customers/${id}/stats` });
+    // One app for every read, closed at the end of the test.
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool }));
+    const stats = (id: string) => app.inject({ method: 'GET', url: `/customers/${id}/stats` });
     const first = await start();
     await placeHistory('ada'); // three orders of 1000 each
     await placeHistory('ada'); // three more
@@ -242,6 +244,7 @@ describe('a second read model through a new consumer group', () => {
     expect(await rd.redis.xlen(rd.stream)).toBe(streamLength);
     expect((await db.pool.query('SELECT * FROM order_summary ORDER BY order_id')).rows).toEqual(summaryBefore.rows);
     expect(await groupBacklog(rd.redis, rd.stream, 'projector')).toEqual(groupBefore);
+    await app.close();
     await first.stop();
     await analytics.stop();
   });

@@ -1,13 +1,12 @@
-import { OPERATOR_HEADER, type DeadLettersResponse, type ReplayResponse } from '@dop/contracts';
+import { deadLetterParamsSchema, deadLettersQuerySchema, OPERATOR_HEADER, type DeadLettersResponse, type ReplayResponse } from '@dop/contracts';
 import { ReplyError, ZodValidationPipe } from '@dop/http';
 import { Controller, Delete, Get, Headers, HttpCode, Inject, Param, Post, Query } from '@nestjs/common';
-import { z } from 'zod';
 import { operatorOf } from './operator';
 import type { Ops } from './ops';
 import { OPS } from './tokens';
 
-const queueQuery = new ZodValidationPipe(z.object({ queue: z.string().min(1).optional() }), () => ({ error: 'invalid_query' }));
-const itemParams = new ZodValidationPipe(z.object({ queue: z.string().min(1), id: z.string().min(1) }), () => ({ error: 'invalid_params' }));
+const queueQuery = new ZodValidationPipe(deadLettersQuerySchema, () => ({ error: 'invalid_query' }));
+const itemParams = new ZodValidationPipe(deadLetterParamsSchema, () => ({ error: 'invalid_params' }));
 const notFound = { error: 'dead_letter_not_found' };
 
 /**

@@ -1,14 +1,12 @@
-import type { OrderSummary, OrderTimeline } from '@dop/contracts';
+import { orderIdParamsSchema, type OrderIdParams, type OrderSummary, type OrderTimeline } from '@dop/contracts';
 import type { Pool } from '@dop/db';
 import { ReplyError, ZodValidationPipe } from '@dop/http';
 import { Controller, Get, Inject, Param, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { z } from 'zod';
 import { readTimeline, toSummary } from './projection';
 import { POOL } from './tokens';
 
-const idParam = z.object({ id: z.uuid() });
-const orderId = new ZodValidationPipe(idParam, () => ({ error: 'invalid_order_id' }));
+const orderId = new ZodValidationPipe(orderIdParamsSchema, () => ({ error: 'invalid_order_id' }));
 
 const notVisibleYet = { error: 'not_found', message: 'Order not visible yet, retry shortly' };
 
@@ -18,7 +16,7 @@ export class OrdersController {
   constructor(@Inject(POOL) private readonly pool: Pool) {}
 
   @Get('{:id}')
-  async summary(@Param(orderId) { id }: z.output<typeof idParam>, @Res({ passthrough: true }) res: Response): Promise<OrderSummary> {
+  async summary(@Param(orderId) { id }: OrderIdParams, @Res({ passthrough: true }) res: Response): Promise<OrderSummary> {
     const { rows } = await this.pool.query('SELECT * FROM order_summary WHERE order_id = $1', [id]);
     if (!rows[0]) {
       res.header('Retry-After', '1');
@@ -28,7 +26,7 @@ export class OrdersController {
   }
 
   @Get('{:id}/timeline')
-  async timeline(@Param(orderId) { id }: z.output<typeof idParam>, @Res({ passthrough: true }) res: Response): Promise<OrderTimeline> {
+  async timeline(@Param(orderId) { id }: OrderIdParams, @Res({ passthrough: true }) res: Response): Promise<OrderTimeline> {
     const timeline = await readTimeline(this.pool, id);
     if (!timeline) {
       res.header('Retry-After', '1');

@@ -8,9 +8,9 @@ import type { RunningInventory } from './inventory';
 /** What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order. */
 export interface InventoryRuntime {
   /** The running consumer and relay; stopped before the HTTP server closes. */
-  inventory: RunningInventory;
+  inventory: Pick<RunningInventory, 'stop'>;
   /** Ended after the HTTP server closes. */
-  pool: Pool;
+  pool: Pick<Pool, 'end'>;
 }
 
 export interface AppOptions {

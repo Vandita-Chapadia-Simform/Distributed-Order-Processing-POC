@@ -172,3 +172,15 @@ export type ReadModelsResponse = z.infer<typeof readModelsResponseSchema>;
 /** A rebuild has emptied the read model and rewound its group; it is replaying the Stream from the start. */
 export const rebuildResponseSchema = z.object({ name: z.string().min(1), group: z.string().min(1), status: z.literal('rebuilding') });
 export type RebuildResponse = z.infer<typeof rebuildResponseSchema>;
+
+/** Path parameters of a route about one order (`/orders/:id/...`): the order id, a UUID. */
+export const orderIdParamsSchema = z.object({ id: z.uuid() });
+export type OrderIdParams = z.infer<typeof orderIdParamsSchema>;
+
+/** Path parameters of `/customers/:id/stats`: the customer id, trimmed and not empty. */
+export const customerIdParamsSchema = z.object({ id: z.string().trim().min(1) });
+export type CustomerIdParams = z.infer<typeof customerIdParamsSchema>;
+
+/** Path parameters of `/admin/read-models/:name/rebuild`: the read model's name. */
+export const readModelParamsSchema = z.object({ name: z.string().min(1) });
+export type ReadModelParams = z.infer<typeof readModelParamsSchema>;

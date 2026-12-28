@@ -1,8 +1,8 @@
-import type { OrderEventsResponse } from '@dop/contracts';
+import type { OrderEventsResponse, OrderIdParams } from '@dop/contracts';
 import { ReplyError } from '@dop/http';
 import { Controller, Get, Inject, Param } from '@nestjs/common';
 import type { ReadEvents } from './eventstore';
-import { orderIdParam, type OrderIdParams } from './order-id';
+import { orderIdParam } from './order-id';
 import { READ_EVENTS } from './tokens';
 
 /** An order's raw event stream, for an Operator looking into its history. */

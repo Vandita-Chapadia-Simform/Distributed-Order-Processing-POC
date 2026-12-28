@@ -3,6 +3,7 @@ import { loadConfig } from '@dop/config';
 import { createPool, migrate } from '@dop/db';
 import { connectRabbit, parseRetryDelays, systemTopology } from '@dop/messaging';
 import { z } from 'zod';
+import { closeOnSignals } from '@dop/http';
 import { buildApp } from './app';
 import { paymentMigrations } from './migrations';
 import { startPayment } from './payment';
@@ -45,8 +46,8 @@ const payment = await startPayment({
 });
 
 const app = await buildApp({ serviceName: 'payment-service', runtime: { payment, pool } });
-// On SIGTERM or SIGINT, app.close() stops the runtime, closes HTTP and ends the pool (PaymentLifecycle), then exits 0.
-app.enableShutdownHooks(['SIGTERM', 'SIGINT'], { useProcessExit: true });
+// On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.
+closeOnSignals(app);
 
 await app.listen(config.PORT, config.HOST);
 console.log(`payment-service listening on ${config.HOST}:${config.PORT}`);

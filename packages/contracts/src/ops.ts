@@ -92,3 +92,15 @@ export const statsResponseSchema = z.object({
   deadLetters: z.number().int().nonnegative(),
 });
 export type StatsResponse = z.infer<typeof statsResponseSchema>;
+
+/** Query of `GET /dead-letters` and `POST /dead-letters/replay`: optionally one queue. */
+export const deadLettersQuerySchema = z.object({ queue: z.string().min(1).optional() });
+export type DeadLettersQuery = z.infer<typeof deadLettersQuerySchema>;
+
+/** Path parameters of a route about one Dead letter (`/dead-letters/:queue/:id/...`). */
+export const deadLetterParamsSchema = z.object({ queue: z.string().min(1), id: z.string().min(1) });
+export type DeadLetterParams = z.infer<typeof deadLetterParamsSchema>;
+
+/** Query of `GET /audit`: how many entries, 1 to 500, 100 by default. */
+export const auditQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
+export type AuditQuery = z.infer<typeof auditQuerySchema>;

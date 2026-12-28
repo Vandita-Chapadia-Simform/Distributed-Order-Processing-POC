@@ -1,8 +1,8 @@
 import type { HaltedHealthResponse, HealthResponse } from '@dop/contracts';
-import { ReplyError } from '@dop/http';
+import { ReplyError, SERVICE_NAME } from '@dop/http';
 import { Controller, Get, Inject } from '@nestjs/common';
 import type { RunningProjector } from './projection';
-import { PROJECTORS, SERVICE_NAME } from './tokens';
+import { PROJECTORS } from './tokens';
 
 @Controller()
 export class HealthController {

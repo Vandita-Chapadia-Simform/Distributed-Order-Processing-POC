@@ -8,9 +8,9 @@ import type { RunningPayment } from './payment';
 /** What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order. */
 export interface PaymentRuntime {
   /** The running consumer, settler and relay; stopped before the HTTP server closes. */
-  payment: RunningPayment;
+  payment: Pick<RunningPayment, 'stop'>;
   /** Ended after the HTTP server closes. */
-  pool: Pool;
+  pool: Pick<Pool, 'end'>;
 }
 
 export interface AppOptions {

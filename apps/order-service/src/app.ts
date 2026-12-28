@@ -10,8 +10,8 @@ import type { PlaceOrderUseCase } from './place-order';
 import type { RunningOrderRuntime } from './runtime';
 
 /**
- * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`OrderLifecycle`
- * holds the order). Each part is typed as only what shutdown calls on it.
+ * What `main.ts` has already started, handed to Nest to shut down in plan section 2.4's order (`shutdownPlan` in
+ * ./shutdown.ts holds the order). Each part is typed as only what shutdown calls on it.
  */
 export interface OrderServiceRuntime {
   order: Pick<RunningOrderRuntime, 'stop'>;
