@@ -120,6 +120,21 @@ describe('shutdown', () => {
     expect(await closeApp(app)).toBe(0);
   });
 
+  it('loads under tsx from a service directory, whose tsconfig does not cover packages/http', async () => {
+    // tsx applies the working directory's tsconfig only to the files it includes, so packages/http is compiled
+    // without `experimentalDecorators` when a service starts, as it is in fixtures/consumer.
+    const { code, out } = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'load.ts'], { cwd: new URL('./fixtures/consumer/', import.meta.url).pathname });
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => (out += String(chunk)));
+      child.stderr.on('data', (chunk: Buffer) => (out += String(chunk)));
+      child.on('error', reject);
+      child.on('exit', (code) => resolve({ code, out }));
+    });
+    expect(out).toContain('loaded');
+    expect(code).toBe(0);
+  }, 20_000);
+
   /** Runs fixtures/signal-app.ts, sends SIGTERM once it listens, and resolves to its exit code and output. */
   const signalApp = (env: Record<string, string>) =>
     new Promise<{ code: number | null; out: string }>((resolve, reject) => {

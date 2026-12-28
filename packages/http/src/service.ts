@@ -3,7 +3,6 @@ import {
   Controller,
   Get,
   Inject,
-  Injectable,
   Logger,
   type DynamicModule,
   type INestApplication,
@@ -15,18 +14,23 @@ import {
 
 /** The service's name, as `/health` reports it. Every service module provides it. */
 export const SERVICE_NAME = Symbol('SERVICE_NAME');
-const SHUTDOWN_PLAN = Symbol('SHUTDOWN_PLAN');
+
+// No decorator syntax in this file. Services run under tsx, which applies the app's tsconfig (and so
+// `experimentalDecorators`) only to the app's own files. Here, esbuild would reject a parameter decorator and compile
+// a method decorator with TC39 semantics that Nest does not expect. Nest's decorators are applied as calls instead,
+// as TypeScript's own decorator output would apply them.
 
 /** `GET /health` for a service with nothing more to report than that it is up. */
-@Controller()
 export class HealthController {
-  constructor(@Inject(SERVICE_NAME) private readonly serviceName: string) {}
+  constructor(private readonly serviceName: string) {}
 
-  @Get('health')
   health(): HealthResponse {
     return { status: 'ok', service: this.serviceName };
   }
 }
+Inject(SERVICE_NAME)(HealthController, undefined, 0);
+Get('health')(HealthController.prototype, 'health', Object.getOwnPropertyDescriptor(HealthController.prototype, 'health')!);
+Controller()(HealthController);
 
 /** Named shutdown steps, run in the order they are written. A step may return a promise. */
 export type ShutdownSteps = Record<string, () => unknown>;
@@ -44,11 +48,10 @@ export interface ShutdownPlan {
  * Runs a service's `ShutdownPlan` from Nest's lifecycle hooks. Every step runs even when an earlier one fails, so a
  * failed `pool.end()` still disconnects Redis; each failure is logged and remembered, and `closeApp` exits 1 for it.
  */
-@Injectable()
 export class Shutdown implements OnModuleDestroy, OnApplicationShutdown {
   readonly failed: string[] = [];
 
-  constructor(@Inject(SHUTDOWN_PLAN) private readonly plan: ShutdownPlan) {}
+  constructor(private readonly plan: ShutdownPlan) {}
 
   async onModuleDestroy(): Promise<void> {
     await this.run(this.plan.beforeHttp);
@@ -101,8 +104,7 @@ export function serviceModule(module: Type, { serviceName, health = HealthContro
     controllers: [health, ...controllers, ...present.flatMap((group) => group.controllers)],
     providers: [
       { provide: SERVICE_NAME, useValue: serviceName },
-      { provide: SHUTDOWN_PLAN, useValue: shutdown },
-      Shutdown,
+      { provide: Shutdown, useFactory: () => new Shutdown(shutdown) },
       ...providers,
       ...present.map(({ provide, useValue }) => ({ provide, useValue })),
     ],

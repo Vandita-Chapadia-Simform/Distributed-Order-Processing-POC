@@ -57,5 +57,6 @@ Each service keeps its shutdown order (plan section 2.4) in `shutdown.ts`, as na
 ## Shared pieces
 
 - Every service builds its app with `createHttpApp(AppModule.register(options), { json })` from `packages/http`. It gives strict, case-sensitive routing, OPTIONS as 404, Fastify's body parsing (`fastifyBody`: 415, 413, `text/plain` as a string), `HttpErrorFilter` and no `X-Powered-By`. Use `json: 'lenient'` (empty body is `{}`, V8 parse message) only for order-service. Every other service uses the default, `'strict'` (Fastify's parser and `FST_ERR_CTP_*` errors).
+- Shared packages use no parameter or method decorator syntax. Services run under `tsx`, which applies the app's tsconfig (and so `experimentalDecorators`) only to the app's own files. In `packages/*`, apply Nest's decorators as calls (`Inject(TOKEN)(Class, undefined, 0)`), or build the provider with `useFactory`. `packages/http`'s `service.test.ts` loads it the way a service does.
 - Every route is listed in `packages/docs/src/catalogue.ts`.
 - `undocumentedRoutes` reads the controller metadata (`PATH_METADATA`, `METHOD_METADATA`).

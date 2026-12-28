@@ -1,0 +1,5 @@
+{
+  "//": "Like a service's tsconfig: it covers only its own files, so tsx compiles packages/http without its settings.",
+  "extends": "../../../../../tsconfig.base.json",
+  "include": ["."]
+}
