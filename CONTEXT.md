@@ -52,6 +52,14 @@ _Avoid_: Orphan payment
 The time within which a Payment must report back before the Order expires.
 _Avoid_: Payment timeout (that is the simulated provider mode)
 
+**Reservation deadline**:
+The time within which a Reservation must be answered before the Order expires.
+_Avoid_: Reservation timeout, reservation TTL (that would be how long reserved stock is kept)
+
+**Late reservation**:
+A Reservation made after its Order has expired or been cancelled.
+_Avoid_: Orphan reservation, leaked stock
+
 **Simulation mode**:
 The mock provider behaviour requested on an Order: success, decline, timeout, hang or flaky.
 _Avoid_: Test flag, fault mode
