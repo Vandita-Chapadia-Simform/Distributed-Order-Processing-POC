@@ -44,6 +44,12 @@ describe('the OpenAPI catalogue', () => {
     ]);
   });
 
+  it('documents the read endpoints of the inventory, payment and notification services', () => {
+    expect(operations(documentFor('inventory-service')).map((o) => o.key).sort()).toEqual(['GET /health', 'GET /orders/{id}/reservation', 'GET /stock', 'GET /stock/{sku}']);
+    expect(operations(documentFor('payment-service')).map((o) => o.key).sort()).toEqual(['GET /health', 'GET /orders/{id}/payments', 'GET /payments']);
+    expect(operations(documentFor('notification-service')).map((o) => o.key).sort()).toEqual(['GET /emails', 'GET /health', 'GET /orders/{id}/emails']);
+  });
+
   it('describes placing an order: required Idempotency-Key, optional X-Customer-Id, the request body, 202 and the error answers', () => {
     const op = documentFor('order-service').paths['/orders']!.post as Rec;
     const header = (name: string) => op.parameters.find((p: Rec) => p.in === 'header' && p.name === name);

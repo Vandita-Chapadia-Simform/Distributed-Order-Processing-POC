@@ -41,3 +41,34 @@ export type ReleaseStock = z.infer<typeof releaseStockSchema>;
 
 export const stockReleasedReplySchema = messageSchema('StockReleased', z.object({ reservationId: z.uuid() }));
 export type StockReleasedReply = z.infer<typeof stockReleasedReplySchema>;
+
+// ---- HTTP reads ----
+
+/** Path parameter of `GET /stock/:sku`. */
+export const skuParamsSchema = z.object({ sku: z.string().trim().min(1) });
+export type SkuParams = z.infer<typeof skuParamsSchema>;
+
+/** The stock of one SKU. `available` is what a new Order can still reserve: on hand less reserved. */
+export const stockLevelSchema = z.object({
+  sku: z.string().min(1),
+  onHand: z.number().int().nonnegative(),
+  reserved: z.number().int().nonnegative(),
+  available: z.number().int().nonnegative(),
+});
+export type StockLevel = z.infer<typeof stockLevelSchema>;
+
+export const stockResponseSchema = z.object({ stock: z.array(stockLevelSchema) });
+export type StockResponse = z.infer<typeof stockResponseSchema>;
+
+export const reservationStatusSchema = z.enum(['reserved', 'committed', 'released']);
+export type ReservationStatus = z.infer<typeof reservationStatusSchema>;
+
+/** The Reservation of one Order, with one line per SKU. */
+export const reservationResponseSchema = z.object({
+  orderId: z.uuid(),
+  reservationId: z.uuid(),
+  status: reservationStatusSchema,
+  lines: z.array(stockLineSchema),
+  createdAt: z.iso.datetime(),
+});
+export type ReservationResponse = z.infer<typeof reservationResponseSchema>;

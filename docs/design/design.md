@@ -31,12 +31,14 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 - **Owned data:** `inventory` DB: `stock(sku, on_hand, reserved)`, `reservations(order_id, status, lines)`, `inbox`, `outbox`. Seed includes one SKU with `on_hand = 0` and one with a low count.
 - **Commands in:** `inventory.reserve` (all-or-nothing, single tx), `inventory.commit`, `inventory.release` (valid for reserved or committed reservations; commit then release returns stock to `on_hand`; a committed reservation is released too, returning its stock to on-hand, which is how a cancelled order gives its stock back).
 - **Replies out:** `inventory.reserved`, `inventory.out-of-stock`, `inventory.committed`, `inventory.released`.
+- **API (read-only):** `GET /stock`, `GET /stock/:sku`, `GET /orders/:id/reservation`. Stock changes only through commands, so the saga stays the one writer.
 
 ### payment-service
 - **Responsibility:** charge and refund through the mock `PaymentProvider` port.
 - **Owned data:** `payments` DB: `payments(payment_id, order_id, kind, status, amount, simulate, reason, reply_at, command_id, correlation_id)` unique on `(order_id, kind)`; status `pending` is a charge the provider has not answered (`timeout`, `hang`), `inbox`, `outbox`.
 - **Commands in:** `payment.charge` (carries `simulate`), `payment.refund`.
 - **Replies out:** `payment.succeeded`, `payment.declined`, `payment.refunded`.
+- **API (read-only):** `GET /payments` (`status`, `limit`), `GET /orders/:id/payments` (the charge, then its refund).
 - **Simulation modes:** `success`; `decline`; `timeout` (succeeds after 45s, so the late-payment path runs); `hang` (never replies); `flaky` (fails transiently N times, then succeeds). Delays env-configurable.
 
 ### notification-service
@@ -44,6 +46,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 - **Owned data:** `notifications` DB: `inbox`, `order_contacts(order_id, customer_id)`, `email_log(event_id, order_id, template, recipient, status, attempts, last_error, ...)`.
 - **Consumes:** Stream group `notifications`: `OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`. Each enqueues a BullMQ `send-email` job with `jobId = eventId`. It also reads `OrderPlaced`, only to remember whose order it is: the events that end an order do not carry the customer. The consumer is a single reader of an ordered stream, so `OrderPlaced` is always seen first; an order it never saw is logged `skipped` rather than blocking every email behind it.
 - **Recipient:** the POC keeps no addresses; the customer id becomes `<customer>@customers.example.test`.
+- **API (read-only):** `GET /emails` (`status`, `limit`), `GET /orders/:id/emails` (empty until the order ends; 404 if the service never saw the order).
 - **Sends:** SMTP to Mailpit. Not part of the saga; the saga never waits on it. The inbox row, the `email_log` row and the job are written together (the job is added before the commit, so a failed add rolls the inbox row back and the retry sends it; a lost commit re-adds the same job id, which BullMQ ignores). `email_log.status` runs `queued`, `retrying`, `sent`, `failed` or `skipped` (no recipient known). The worker records `sent` with an upsert, because it can finish before the handler that added the job has committed its row, and a late failure never overwrites `sent`. A job whose mail already went out is not sent again if it runs again; a crash between the send and that write can still send twice, which is the at-least-once cost. A job that fails with the provider down carries the connection error as its failed reason.
 
 ### projector-service (query side)

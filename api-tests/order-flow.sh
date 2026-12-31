@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Place orders on order-service, read them back from projector-service, and find their emails in Mailpit.
-# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL / MAILPIT_URL / RABBIT_API / RABBIT_VHOST override the defaults)
+# Run: ./api-tests/order-flow.sh   (stack must be up; ORDER_URL / QUERY_URL / INVENTORY_URL / PAYMENT_URL / NOTIFICATION_URL / MAILPIT_URL / RABBIT_API / RABBIT_VHOST override the defaults)
 cd "$(dirname "$0")/.." || exit 1
 ORDER_URL=${ORDER_URL:-http://localhost:3001}
 QUERY_URL=${QUERY_URL:-http://localhost:3002}
+INVENTORY_URL=${INVENTORY_URL:-http://localhost:3003}
+PAYMENT_URL=${PAYMENT_URL:-http://localhost:3004}
+NOTIFICATION_URL=${NOTIFICATION_URL:-http://localhost:3005}
 MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
 RABBIT_API=${RABBIT_API:-http://localhost:15672/api}
 RABBIT_VHOST=${RABBIT_VHOST:-%2F} # the vhost of the stack under test: %2F is the default one, which is where `pnpm up` runs
@@ -62,6 +65,16 @@ cmd "$QUERY_URL" GET "/orders/$id/timeline" --name "timeline lists every step wi
   --jq '[.entries[].type] == ["OrderPlaced","StockReserved","PaymentSucceeded","StockCommitted","OrderConfirmed"] and ([.entries[].actor.id] == ["flow-customer","inventory-service","payment-service","inventory-service","inventory-service"]) and all(.entries[]; .occurredAt != null)'
 cmd "$ORDER_URL" GET "/admin/orders/$id/events" --name "raw event stream is readable through the admin endpoint" --status 200 \
   --jq '(.events | length) == 5 and .events[0].type == "OrderPlaced" and .events[4].type == "OrderConfirmed"'
+
+# What each service recorded for the confirmed order.
+cmd "$INVENTORY_URL" GET /stock --name "stock levels add up" --status 200 --jq '(.stock | length) >= 4 and all(.stock[]; .available == .onHand - .reserved)'
+cmd "$INVENTORY_URL" GET /stock/SKU-SOLDOUT --name "one SKU is readable" --status 200 --jq '.sku == "SKU-SOLDOUT" and .available == 0'
+cmd "$INVENTORY_URL" GET /stock/SKU-NOPE --name "an unknown SKU is 404" --status 404
+cmd "$INVENTORY_URL" GET "/orders/$id/reservation" --name "the confirmed order's reservation is committed" --status 200 --jq '.status == "committed" and (.lines | length) == 2'
+cmd "$PAYMENT_URL" GET "/orders/$id/payments" --name "the confirmed order was charged once and not refunded" --status 200 --jq '[.payments[] | [.kind, .status, .amountCents]] == [["charge", "succeeded", 8997]]'
+cmd "$PAYMENT_URL" GET "/payments?status=lost" --name "an unknown payment status is 400" --status 400 --jq '.error == "invalid_request"'
+cmd "$NOTIFICATION_URL" GET "/orders/$id/emails" --name "the confirmed order's email is recorded as sent" --status 200 --jq '[.emails[] | [.template, .status]] == [["order-confirmed", "sent"]]'
+cmd "$NOTIFICATION_URL" GET "/emails?status=sent&limit=1" --name "sent emails are listed up to the limit" --status 200 --jq '(.emails | length) == 1 and .emails[0].status == "sent"'
 
 # Flaky provider: transient failures go through the retry tiers, then the order still confirms.
 flaky=$(curl -s -X POST "$ORDER_URL/orders" -H "Idempotency-Key: $key-flaky" -H 'Content-Type: application/json' -d '{"lines":[{"sku":"SKU-GADGET","qty":1}],"simulate":"flaky"}' | jq -r '.orderId // empty')

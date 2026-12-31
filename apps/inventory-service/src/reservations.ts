@@ -1,6 +1,5 @@
+import type { ReservationStatus } from '@dop/contracts';
 import type { PoolClient } from '@dop/db';
-
-export type ReservationStatus = 'reserved' | 'committed' | 'released';
 
 export interface Reservation {
   order_id: string;
