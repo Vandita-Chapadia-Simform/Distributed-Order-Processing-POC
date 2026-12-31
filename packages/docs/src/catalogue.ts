@@ -71,7 +71,7 @@ const orderPaths = {
   '/orders': {
     post: {
       summary: 'Place an order',
-      description: 'Records OrderPlaced and answers before anything else happens: stock, payment and the result arrive asynchronously. Read the progress with GET /orders/{id} on projector-service. An order whose stock is not reserved within `RESERVATION_DEADLINE_MS`, or whose payment is not answered within `PAYMENT_DEADLINE_MS`, ends as Expired. Sending the same Idempotency-Key again returns the same order.',
+      description: 'Records OrderPlaced and answers before anything else happens: stock, payment and the result arrive asynchronously. Read the progress with GET /orders/{id} on projector-service. An order whose stock reservation is not answered within `RESERVATION_DEADLINE_MS`, or whose payment is not answered within `PAYMENT_DEADLINE_MS`, ends as Expired (Cancelled if it was cancelled meanwhile). Sending the same Idempotency-Key again returns the same order.',
       tags: ['orders'],
       parameters: [header('Idempotency-Key', 'Identifies this attempt: a retry with the same key and body places no second order.', true), customerHeader],
       requestBody: { required: true, content: { 'application/json': { schema: schemaOf(placeOrderRequestSchema, 'input') } } },

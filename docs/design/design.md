@@ -157,11 +157,11 @@ stateDiagram-v2
 
 Rules that the diagram cannot show:
 - **Cancel from `Confirmed` or any terminal state** is rejected with `409`.
-- **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
+- **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`; if neither arrives, the Reservation deadline ends it. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
 - **Late payment.** `payment.succeeded` arriving in `Expiring`, `Expired` or `Cancelling` records `LatePaymentIgnored` and queues `payment.refund`. The order's state does not change, but an `Expiring`/`Cancelling` order is not terminal until the refund reply also arrives.
 - **A cancelling order never abandons the command it was waiting for.** In `StockReserved` that is the charge, which may never answer (`hang`): the Payment deadline then ends the wait, as it does for any order, and the late payment rule refunds a payment that arrives afterwards. A decline recorded while cancelling is stored as `PaymentFailed` but does not move the order out of `Cancelling`.
 - **Cancel from `Expiring`, `ReleasingStock` or `Cancelling`:** `Expiring` and `ReleasingStock` are already compensating, so a cancel gets `409`; a second cancel of a `Cancelling` order is accepted and changes nothing. A refund for a payment taken in time goes before the release; a late payment is refunded after the release that was already outstanding.
-- **Compensation in the DLQ** leaves the order in its transient state until an operator replays it.
+- **Compensation in the DLQ** leaves the order in its transient state until an operator replays it. The release of a late reservation is the exception: the order has already ended, and only its stock waits for the replay.
 - **Reservation deadline (ADR 0009).** An Order still waiting for its Reservation 60 seconds after placement (`RESERVATION_DEADLINE_MS`) ends at once: `Expired` from `Placed`, `Cancelled` if it was cancelled there. It does not wait in `Expiring`, because inventory-service may never answer. The default outlasts the retry tiers (42 seconds), so a retry can still save the Order.
 - **Late reservation.** `inventory.reserved` arriving after that records `LateReservationIgnored` and queues `inventory.release`; the state does not change. A late `inventory.out-of-stock` records nothing.
 - **Reserve and charge have a deadline; commit, release and refund do not.** Those rely on retry, DLQ and operator replay.
@@ -184,7 +184,7 @@ sequenceDiagram
   participant P as projector
   participant N as notification
   C->>OS: POST /orders (Idempotency-Key)
-  OS->>OS: append OrderPlaced + outbox (stream, inventory.reserve)
+  OS->>OS: append OrderPlaced + outbox (stream, inventory.reserve, schedule reservation deadline)
   OS-->>C: 202 {orderId}
   OS->>STR: OrderPlaced
   STR->>P: update order_summary/timeline
@@ -192,7 +192,7 @@ sequenceDiagram
   RMQ->>INV: reserve (all-or-nothing)
   INV->>RMQ: inventory.reserved
   RMQ->>OS: reply
-  OS->>OS: append StockReserved + outbox (payment.charge, schedule deadline)
+  OS->>OS: append StockReserved + outbox (payment.charge, schedule payment deadline)
   OS->>RMQ: payment.charge {simulate: success}
   RMQ->>PAY: charge
   PAY->>RMQ: payment.succeeded
@@ -351,7 +351,7 @@ sequenceDiagram
 
 A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
 
-A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (the operator replay is the ops-api slice, #11).
+A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (the operator replay is the ops-api slice, #11). If it was releasing a late reservation, the Order has already ended and only the stock waits (4.5).
 
 ## 5. Event catalogue
 
@@ -459,7 +459,7 @@ infra/
   docker-compose.yml    infra by default; `--profile apps` adds the services
   rabbitmq/             definitions
   postgres/             init SQL: databases and roles
-scripts/demo/           one script per scenario (decline, out-of-stock, timeout, cancel, mailpit-down, poison)
+scripts/demo/           one script per scenario (decline, out-of-stock, timeout, cancel, mailpit-down, inventory outage, poison)
 docs/
   design/  adr/
 CONTEXT.md

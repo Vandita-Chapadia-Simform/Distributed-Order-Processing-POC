@@ -25,14 +25,19 @@ until_is() {
   return 1
 }
 
-inventory_up || { echo "inventory-service is not up at $INVENTORY_URL"; exit 1; }
+inventory_up || { echo "inventory-service is not up at $INVENTORY_URL. Start it with: $INVENTORY_START"; exit 1; }
 stopped=0
 # A failed run must leave the service running, as it found it.
-cleanup() { [ $stopped = 0 ] || { echo "(starting inventory-service again)"; $INVENTORY_START >/dev/null 2>&1; stopped=0; }; }
+cleanup() {
+  [ $stopped = 1 ] || return
+  echo "(starting inventory-service again)"
+  $INVENTORY_START >/dev/null 2>&1 || echo "could not start it, so it is still down. Run: $INVENTORY_START"
+}
 trap cleanup EXIT
 
 before=$(available); [ -n "$before" ] || { echo "could not read the stock of $SKU"; exit 1; }
 echo "$SKU: $before available"
+[ "$before" -ge 2 ] || { echo "the scenario reserves 2 $SKU; there are not enough left"; exit 1; }
 
 say "Stop inventory-service"
 stopped=1 # before the command: a stop that fails halfway must be undone too
@@ -73,5 +78,6 @@ expect_history "$cancelled" "$cancelled_history" "so was that of the cancelled o
 [ "$(status_of "$waiting")" = Expired ] && [ "$(status_of "$cancelled")" = Cancelled ] && pass "neither order changed how it ended" || bad "the orders are $(status_of "$waiting") and $(status_of "$cancelled")"
 [ "$(reservation_of "$waiting")" = released ] && [ "$(reservation_of "$cancelled")" = released ] && pass "inventory-service holds nothing for them" || bad "the reservations are $(reservation_of "$waiting") and $(reservation_of "$cancelled")"
 until_is 10 "$before" available && pass "$before $SKU are available again, as before" || bad "$SKU has $(available) available, expected $before"
+sleep 3 # a wrong second email would be sent by another service, so give it time to arrive
 [ "$(emails_of "$waiting")" = 1 ] && [ "$(emails_of "$cancelled")" = 1 ] && pass "no second email was sent" || bad "found $(emails_of "$waiting") and $(emails_of "$cancelled") emails"
 finish
