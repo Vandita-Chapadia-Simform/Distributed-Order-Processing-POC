@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { deadLettersResponseSchema, OPERATOR_HEADER, replayResponseSchema, statsResponseSchema } from '@dop/contracts';
+import { auditResponseSchema, deadLettersResponseSchema, OPERATOR_HEADER, replayResponseSchema, statsResponseSchema } from '@dop/contracts';
 import { connectRabbit, declareTopology, deleteTopology, systemTopology, type Rabbit } from '@dop/messaging';
 import { consume, ensureGroup, openDeadLetters, publishEvent, readEvent } from '@dop/streams';
 import { createTestApp, createTestRedis, testPrefix, testUrls, waitFor, type TestApp, type TestRedis } from '@dop/testing';
@@ -64,6 +64,9 @@ afterAll(async () => {
 });
 
 const list = async (query = '') => deadLettersResponseSchema.parse((await app.inject({ method: 'GET', url: `/dead-letters${query}` })).json()).deadLetters;
+const replay = (id = entryId) => app.inject({ method: 'POST', url: `/dead-letters/${projectorDlq}/${id}/replay`, headers: OPERATOR });
+/** Wait for the consumer to have tried again and failed, the `n`th time. */
+const returned = (n: number) => waitFor(async () => (await list())[0]?.replayCount === n);
 
 describe('Stream Dead letters in ops-api', () => {
   it('lists them with their context, beside those of the other transports', async () => {
@@ -87,10 +90,41 @@ describe('Stream Dead letters in ops-api', () => {
     expect(stats.deadLetters).toBe(1);
   });
 
-  it('does not replay or discard them yet', async () => {
-    const all = await app.inject({ method: 'POST', url: '/dead-letters/replay', headers: OPERATOR });
-    expect(replayResponseSchema.parse(all.json()).results).toEqual([]);
-    expect((await app.inject({ method: 'POST', url: `/dead-letters/${projectorDlq}/${entryId}/replay`, headers: OPERATOR })).statusCode).toBe(404);
+  it('replays one: it is handed over, and returns with its count one higher if it fails again', async () => {
+    const res = await replay();
+    expect(res.statusCode).toBe(200);
+    expect(replayResponseSchema.parse(res.json())).toEqual({ replayed: 1, refused: 0, results: [{ queue: projectorDlq, id: entryId, outcome: 'replayed', replayCount: 1 }] });
+    await returned(1);
+    expect((await list())[0]).toMatchObject({ id: entryId, replayCount: 1 });
+  });
+
+  it('replays them with all the others, or by queue', async () => {
+    for (const [i, query] of ['', `?queue=${projectorDlq}`].entries()) {
+      const res = await app.inject({ method: 'POST', url: `/dead-letters/replay${query}`, headers: OPERATOR });
+      expect(replayResponseSchema.parse(res.json()).results).toMatchObject([{ id: entryId, outcome: 'replayed', replayCount: 2 + i }]);
+      await returned(2 + i);
+    }
+  });
+
+  it('refuses the 6th Replay with 409, and records each one it made against the Operator', async () => {
+    for (const n of [4, 5]) {
+      expect((await replay()).statusCode).toBe(200);
+      await returned(n);
+    }
+    const res = await replay();
+    expect(res.statusCode).toBe(409);
+    expect(replayResponseSchema.parse(res.json()).results).toMatchObject([{ outcome: 'refused', replayCount: 5, reason: expect.stringContaining('5 times') }]);
+    expect(await list()).toHaveLength(1);
+    const { entries } = auditResponseSchema.parse((await app.inject({ method: 'GET', url: '/audit' })).json());
+    expect(entries).toHaveLength(5);
+    expect(entries[0]).toMatchObject({ action: 'replay', source: 'stream', queue: projectorDlq, id: entryId, failureReason: 'unsupported schemaVersion 7', operator: { id: 'op-ada' } });
+  });
+
+  it('answers 404 for one that is not there', async () => {
+    expect((await replay('0-1')).statusCode).toBe(404);
+  });
+
+  it('does not discard them yet', async () => {
     expect((await app.inject({ method: 'DELETE', url: `/dead-letters/${projectorDlq}/${entryId}`, headers: OPERATOR })).statusCode).toBe(404);
     expect(await list()).toHaveLength(1);
   });

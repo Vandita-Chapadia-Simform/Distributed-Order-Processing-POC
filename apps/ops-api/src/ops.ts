@@ -10,7 +10,7 @@ import {
   type StatsResponse,
 } from '@dop/contracts';
 import { deadLetterQueueName, retryQueueName, type ConfirmChannel, type GetMessage, type SystemTopology } from '@dop/messaging';
-import { countDeadLetters, deadLetterStoreName, groupBacklog, listDeadLetters, type GroupRef } from '@dop/streams';
+import { countDeadLetters, deadLetterStoreName, findDeadLetter, groupBacklog, listDeadLetters, requestReplay, type GroupRef } from '@dop/streams';
 import { Queue, type ConnectionOptions } from 'bullmq';
 import type { Redis } from 'ioredis';
 
@@ -213,9 +213,19 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
       failureReason: d.failureReason,
       failedAt: d.failedAt,
       failedService: d.failedService,
-      replayCount: 0,
+      replayCount: d.replayCount,
       payload: parseBody(d.data),
     }));
+  }
+
+  /** Hand the Dead letter to the group's own consumer: only it may move its read model or send its email. */
+  async function replayStreamLetter(name: string, id: string, operator: Actor): Promise<ReplayOutcome | undefined> {
+    const ref = groups.get(name)!;
+    const letter = await findDeadLetter(redis, ref, id);
+    if (!letter) return undefined;
+    if (letter.replayCount < MAX_REPLAYS) await record('replay', 'stream', name, id, letter.failureReason, operator);
+    const result = await requestReplay(redis, ref, id, MAX_REPLAYS);
+    return result && { queue: name, id, ...result, ...(result.outcome === 'refused' ? { reason: refusal(result.replayCount) } : {}) };
   }
 
   // ------------------------------------------------------------------- API
@@ -245,6 +255,7 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
     async replay(queue, id, operator) {
       return serialize(async () => {
         if (queues.has(queue)) return replayJob(queue, id, operator);
+        if (groups.has(queue)) return replayStreamLetter(queue, id, operator);
         if (!dlqs.includes(queue)) return undefined;
         const held = await hold(queue);
         const target = held.find((m) => toDeadLetter(queue, m).id === id);
@@ -270,6 +281,12 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
         for (const name of only === undefined ? [...queues.keys()] : queues.has(only) ? [only] : []) {
           for (const item of await failedJobs(name)) {
             const outcome = await replayJob(name, item.id, operator);
+            if (outcome) results.push(outcome);
+          }
+        }
+        for (const name of only === undefined ? [...groups.keys()] : groups.has(only) ? [only] : []) {
+          for (const item of await streamLetters(name)) {
+            const outcome = await replayStreamLetter(name, item.id, operator);
             if (outcome) results.push(outcome);
           }
         }
