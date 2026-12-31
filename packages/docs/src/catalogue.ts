@@ -24,6 +24,7 @@ import {
   statsResponseSchema,
   stockLevelSchema,
   stockResponseSchema,
+  stuckHealthResponseSchema,
 } from '@dop/contracts';
 import { z } from 'zod';
 
@@ -117,9 +118,17 @@ const notVisible = { ...error('Not visible (yet): the read model may be catching
 
 const projectorHealth = {
   ...healthOperation,
-  description: 'Answers 200 while the read models run, and 503 when one halted (a gap in a stream of versions): it needs an Operator, who can rebuild it.',
-  responses: { '200': reply('The service and its read models are up', healthResponseSchema), '503': reply('A read model halted; `reason` says which and why', haltedHealthResponseSchema) },
+  description: 'Answers 200 while the read models run, and 503 when one halted (a gap in a stream of versions: it needs an Operator, who can rebuild it) or is stuck on one event (`STREAM_STUCK_AFTER_MS`: it keeps retrying and recovers by itself).',
+  responses: { '200': reply('The service and its read models are up', healthResponseSchema), '503': reply('A read model is halted or stuck; `reason` says which and why', z.union([haltedHealthResponseSchema, stuckHealthResponseSchema])) },
 };
+
+const notificationHealth = {
+  ...healthOperation,
+  description: 'Answers 200 while events are handled, and 503 when the consumer is stuck on one event (`STREAM_STUCK_AFTER_MS`): it keeps retrying and recovers by itself.',
+  responses: { '200': reply('The service is up', healthResponseSchema), '503': reply('Stuck on one event; `reason` says which and why', stuckHealthResponseSchema) },
+};
+
+const healthOf: Partial<Record<ServiceName, Record<string, unknown>>> = { 'projector-service': projectorHealth, 'notification-service': notificationHealth };
 
 const projectorPaths = {
   '/orders/{id}': {
@@ -340,7 +349,7 @@ export function documentFor(service: ServiceName): OpenApiDocument {
   return {
     openapi: '3.1.0',
     info: { title: `${service} (Distributed Order Processing POC)`, version: '0.0.0', description: descriptions[service] },
-    paths: { '/health': { get: service === 'projector-service' ? projectorHealth : healthOperation }, ...pathsOf[service] },
+    paths: { '/health': { get: healthOf[service] ?? healthOperation }, ...pathsOf[service] },
     components: { schemas: { Error: errorSchema } },
   };
 }

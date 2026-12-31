@@ -5,6 +5,7 @@ import { createPool, migrate } from '@dop/db';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { closeOnSignals } from '@dop/http';
+import { DEFAULT_STUCK_AFTER_MS } from '@dop/streams';
 import { buildApp } from './app';
 import { projectorMigrations } from './migrations';
 import { analyticsModel } from './analytics';
@@ -16,6 +17,8 @@ const config = loadConfig(
     HOST: z.string().default('0.0.0.0'),
     DATABASE_URL: z.string().min(1),
     REDIS_URL: z.string().min(1),
+    /** How long a read model may work on one event before /health answers 503. */
+    STREAM_STUCK_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_STUCK_AFTER_MS),
   }),
 );
 
@@ -32,8 +35,8 @@ if (applied.length > 0) console.log(`projector-service applied migrations: ${app
 
 /** Each read model has its own consumer group and its own connection: blocking reads hold it. */
 const projectors: RunningProjector[] = [
-  await startProjector({ pool, redis, stream: ORDER_EVENTS_STREAM, group: 'projector', consumer: `projector-${process.pid}`, model: summaryModel, onError: alert }),
-  await startProjector({ pool, redis: analyticsRedis, stream: ORDER_EVENTS_STREAM, group: 'analytics', consumer: `analytics-${process.pid}`, model: analyticsModel, onError: alert }),
+  await startProjector({ pool, redis, stream: ORDER_EVENTS_STREAM, group: 'projector', consumer: `projector-${process.pid}`, model: summaryModel, stuckAfterMs: config.STREAM_STUCK_AFTER_MS, onError: alert }),
+  await startProjector({ pool, redis: analyticsRedis, stream: ORDER_EVENTS_STREAM, group: 'analytics', consumer: `analytics-${process.pid}`, model: analyticsModel, stuckAfterMs: config.STREAM_STUCK_AFTER_MS, onError: alert }),
 ];
 
 // A read model that halts (for example on a gap) keeps the process up: /health turns 503 and an Operator can rebuild it

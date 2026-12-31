@@ -116,3 +116,5 @@ export async function waitForDeadLetter<M extends { content: Buffer }>(
 
 export * from './http';
 export * from './nest';
+
+export { outage } from './outage';

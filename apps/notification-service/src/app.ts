@@ -25,6 +25,8 @@ export interface AppOptions {
   serviceName: string;
   /** The service's database, only read by the routes: whoever passes it closes it. Without it the read routes are not registered. */
   pool?: Pool;
+  /** The running Stream consumer: the health check reports when it is stuck. */
+  notifier?: Pick<RunningNotifier, 'stuck'>;
   /** Tests of the HTTP surface leave it out; then the app owns nothing to close. */
   runtime?: NotificationRuntime;
 }

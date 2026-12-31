@@ -7,9 +7,10 @@ import {
   readModelsResponseSchema,
   rebuildResponseSchema,
   type EventEnvelope,
+  stuckHealthResponseSchema,
 } from '@dop/contracts';
 import { groupBacklog, publishEvent } from '@dop/streams';
-import { createTestApp, createTestDb, createTestRedis, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
+import { createTestApp, createTestDb, createTestRedis, outage, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { analyticsModel } from './analytics';
 import { buildApp } from './app';
@@ -320,6 +321,34 @@ describe('the health check of a projector', () => {
     expect(res.json()).toEqual({ status: 'ok', service: 'projector-service' });
     await app.close();
     await projector.stop();
+  });
+
+  it('answers 503 while the database is away for longer than the limit, then recovers by itself with nothing lost or applied twice', async () => {
+    const stream = `${rd.stream}.outage`;
+    const database = outage(db.pool);
+    const projector = await startProjector({ pool: database.pool, redis: rd.connect(), stream, group: 'projector', consumer: 't', blockMs: 50, retryDelayMs: 20, stuckAfterMs: 200 });
+    running.push(projector);
+    const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
+    const health = () => app.inject({ method: 'GET', url: '/health' });
+
+    database.down = true;
+    const orderId = randomUUID();
+    await publishEvent(rd.redis, stream, orderPlaced({}, orderId));
+    await publishEvent(rd.redis, stream, stockReserved(orderId));
+    const res = await waitFor(async () => {
+      const r = await health();
+      return r.statusCode === 503 && r;
+    });
+    expect(stuckHealthResponseSchema.parse(res.json())).toMatchObject({ service: 'projector-service', reason: expect.stringMatching(/^summary: stuck on entry .*ECONNREFUSED/) });
+
+    database.down = false;
+    await caughtUp(projector);
+    await waitFor(async () => (await health()).statusCode === 200);
+    const timeline = orderTimelineSchema.parse((await app.inject({ method: 'GET', url: `/orders/${orderId}/timeline` })).json());
+    expect(timeline.entries.map((e) => e.version)).toEqual([1, 2]);
+    await app.close();
+    await projector.stop();
+    await rd.redis.del(stream);
   });
 });
 
