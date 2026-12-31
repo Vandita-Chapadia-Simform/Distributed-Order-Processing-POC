@@ -27,6 +27,7 @@ const projector = (name: string, overrides: Partial<RunningProjector> = {}): Run
   stop: async () => undefined,
   done: new Promise(() => undefined),
   halted: () => undefined,
+  stuck: () => undefined,
   backlog: () => Promise.reject(new Error('not used')),
   status: () => Promise.reject(new Error('not used')),
   rebuild: async () => undefined,

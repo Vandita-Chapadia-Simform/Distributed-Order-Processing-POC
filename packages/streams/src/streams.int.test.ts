@@ -1,6 +1,6 @@
 import { createTestRedis, waitFor, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { consume, ensureGroup, groupBacklog, HaltConsumer, publishEvent, resetGroup } from './index';
+import { consume, ensureGroup, groupBacklog, HaltConsumer, publishEvent, resetGroup, watchProgress } from './index';
 
 let rd: TestRedis;
 beforeAll(() => {
@@ -112,6 +112,63 @@ describe('consume', () => {
     abort.abort();
     await done;
     expect(Date.now() - started).toBeLessThan(1000);
+    await rd.redis.del(stream);
+  });
+});
+
+describe('watching for a stuck consumer', () => {
+  it('names the entry and the failure once one entry has failed for longer than the limit, and clears when it succeeds', async () => {
+    const stream = `${rd.stream}.stuck`;
+    await ensureGroup(rd.redis, stream, 'g');
+    const id = await publishEvent(rd.redis, stream, event(1));
+    let down = true;
+    const progress = watchProgress(150);
+    const { abort, done } = run(stream, 'g', async () => {
+      if (down) throw new Error('database is down');
+    }, { progress });
+    await waitFor(async () => progress.stuck() !== undefined);
+    expect(progress.stuck()).toContain(id);
+    expect(progress.stuck()).toContain('database is down');
+    down = false;
+    await waitFor(async () => progress.stuck() === undefined);
+    abort.abort();
+    await done;
+    expect(await pendingCount(stream, 'g')).toBe(0);
+    await rd.redis.del(stream);
+  });
+
+  it('notices a handler that never answers', async () => {
+    const stream = `${rd.stream}.hung`;
+    await ensureGroup(rd.redis, stream, 'g');
+    await publishEvent(rd.redis, stream, event(1));
+    let release = () => undefined as void;
+    const progress = watchProgress(100);
+    const { abort, done } = run(stream, 'g', () => new Promise<void>((resolve) => (release = resolve)), { progress });
+    await waitFor(async () => progress.stuck() !== undefined);
+    release();
+    await waitFor(async () => progress.stuck() === undefined);
+    abort.abort();
+    await done;
+    await rd.redis.del(stream);
+  });
+
+  it('says nothing of a shorter failure, nor of a consumer with nothing to read', async () => {
+    const stream = `${rd.stream}.notstuck`;
+    await ensureGroup(rd.redis, stream, 'g');
+    await publishEvent(rd.redis, stream, event(1));
+    let attempts = 0;
+    const progress = watchProgress(1000);
+    const reported: unknown[] = [];
+    const { abort, done } = run(stream, 'g', async () => {
+      reported.push(progress.stuck());
+      if (++attempts < 3) throw new Error('transient');
+    }, { progress });
+    await waitFor(async () => attempts === 3 && (await pendingCount(stream, 'g')) === 0);
+    await new Promise((r) => setTimeout(r, 1200)); // idle for longer than the limit
+    expect(reported).toEqual([undefined, undefined, undefined]);
+    expect(progress.stuck()).toBeUndefined();
+    abort.abort();
+    await done;
     await rd.redis.del(stream);
   });
 });

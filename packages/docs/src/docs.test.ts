@@ -33,6 +33,7 @@ describe('the OpenAPI catalogue', () => {
       'POST /admin/read-models/{name}/rebuild',
     ]);
     expect(Object.keys((documentFor('projector-service').paths['/health']!.get as Rec).responses).sort()).toEqual(['200', '503']);
+    expect(Object.keys((documentFor('notification-service').paths['/health']!.get as Rec).responses).sort()).toEqual(['200', '503']);
     expect(operations(documentFor('ops-api')).map((o) => o.key).sort()).toEqual([
       'DELETE /dead-letters/{queue}/{id}',
       'GET /audit',

@@ -80,6 +80,7 @@ services:
       PORT: "3002"
       DATABASE_URL: postgres://projector_svc:projector_svc@postgres:5432/projections
       REDIS_URL: redis://redis:6379
+      STREAM_STUCK_AFTER_MS: ${STREAM_STUCK_AFTER_MS:-30000}
     ports: ["3002:3002"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -148,6 +149,7 @@ services:
       PORT: "3005"
       DATABASE_URL: postgres://notifications_svc:notifications_svc@postgres:5432/notifications
       REDIS_URL: redis://redis:6379
+      STREAM_STUCK_AFTER_MS: ${STREAM_STUCK_AFTER_MS:-30000}
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       EMAIL_BACKOFF_MS: ${EMAIL_BACKOFF_MS:-1000}

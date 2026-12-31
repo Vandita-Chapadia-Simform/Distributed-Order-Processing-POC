@@ -14,7 +14,7 @@ import {
 } from '@dop/contracts';
 import type { Pool, PoolClient } from '@dop/db';
 import { processOnce } from '@dop/messaging';
-import { consume, ensureGroup } from '@dop/streams';
+import { consume, ensureGroup, watchProgress } from '@dop/streams';
 import type { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { recipientFor } from './templates';
@@ -95,6 +95,8 @@ export interface NotifierOptions {
   consumer: string;
   blockMs?: number;
   retryDelayMs?: number;
+  /** How long one entry may take before `stuck()` reports it. */
+  stuckAfterMs?: number;
   onError?: (err: unknown) => void;
 }
 
@@ -102,13 +104,16 @@ export interface RunningNotifier {
   stop(): Promise<void>;
   /** Settles if the consumer halts. */
   done: Promise<void>;
+  /** Which entry it is stuck on, and why, if one has been failing for too long. It is still retrying. */
+  stuck(): string | undefined;
 }
 
 /** Join the consumer group at the start of the stream and queue mail for every event that needs it. */
 export async function startNotifier(opts: NotifierOptions): Promise<RunningNotifier> {
-  const { pool, queue, redis, stream, group, consumer, blockMs, retryDelayMs, onError } = opts;
+  const { pool, queue, redis, stream, group, consumer, blockMs, retryDelayMs, stuckAfterMs, onError } = opts;
   await ensureGroup(redis, stream, group, '0');
   const abort = new AbortController();
+  const progress = watchProgress(stuckAfterMs);
   const done = consume<unknown>({
     redis,
     stream,
@@ -118,11 +123,13 @@ export async function startNotifier(opts: NotifierOptions): Promise<RunningNotif
     blockMs,
     retryDelayMs,
     onError,
+    progress,
     handler: (raw) => handleEvent(pool, queue, raw),
   });
   done.catch((err) => onError?.(err));
   return {
     done,
+    stuck: () => progress.stuck(),
     async stop() {
       abort.abort();
       await done.catch(() => undefined);

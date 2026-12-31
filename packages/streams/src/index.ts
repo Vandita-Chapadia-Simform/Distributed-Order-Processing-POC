@@ -71,6 +71,48 @@ export class HaltConsumer extends Error {
   }
 }
 
+/** How long a consumer may work on one entry before it counts as stuck. */
+export const DEFAULT_STUCK_AFTER_MS = 30_000;
+
+/** Follows which entry a consumer is on, so a health check can tell when it is getting nowhere. */
+export interface Progress {
+  started(entryId: string): void;
+  failed(err: unknown): void;
+  succeeded(): void;
+  /** Which entry the consumer is stuck on and why; undefined while it is moving or has nothing to read. */
+  stuck(): string | undefined;
+}
+
+/** What went wrong, in words: a refused connection to `localhost` is an AggregateError with a code and no message. */
+function describeError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  return err.message || (err as { code?: string }).code || err.name;
+}
+
+/**
+ * Stuck means one entry has been in hand for longer than `stuckAfterMs`, counted from its first attempt: retried
+ * and failing, or held by a handler that never answers.
+ */
+export function watchProgress(stuckAfterMs = DEFAULT_STUCK_AFTER_MS): Progress {
+  let current: { entryId: string; since: number; reason: string } | undefined;
+  return {
+    started(entryId) {
+      if (current?.entryId !== entryId) current = { entryId, since: Date.now(), reason: 'no answer yet' };
+    },
+    failed(err) {
+      if (current) current.reason = describeError(err);
+    },
+    succeeded() {
+      current = undefined;
+    },
+    stuck() {
+      if (!current) return undefined;
+      const ms = Date.now() - current.since;
+      return ms > stuckAfterMs ? `stuck on entry ${current.entryId} for ${Math.round(ms / 1000)}s: ${current.reason}` : undefined;
+    },
+  };
+}
+
 export interface ConsumeOptions<E> {
   /** A connection dedicated to this consumer: blocking reads hold it. */
   redis: Redis;
@@ -83,6 +125,8 @@ export interface ConsumeOptions<E> {
   count?: number;
   retryDelayMs?: number;
   onError?: (err: unknown) => void;
+  /** Told which entry is in hand; read it from a health check. */
+  progress?: Progress;
 }
 
 /** Resolves after `ms`, or as soon as the signal aborts. */
@@ -107,7 +151,7 @@ type Entries = [string, [string, string[]][]][] | null;
  * aborts; rejects when a handler throws HaltConsumer.
  */
 export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
-  const { redis, stream, group, consumer, handler, signal, blockMs = 1000, count = 10, retryDelayMs = 1000, onError = () => undefined } = opts;
+  const { redis, stream, group, consumer, handler, signal, blockMs = 1000, count = 10, retryDelayMs = 1000, onError = () => undefined, progress } = opts;
   let readPending = true;
 
   while (!signal?.aborted) {
@@ -127,12 +171,15 @@ export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
 
     for (const [entryId, fields] of entries) {
       const idx = fields.indexOf('data');
+      progress?.started(entryId);
       try {
         const event = JSON.parse(fields[idx + 1] as string) as E;
         await handler(event, entryId);
         await redis.xack(stream, group, entryId);
+        progress?.succeeded();
       } catch (err) {
         if (err instanceof HaltConsumer) throw err;
+        progress?.failed(err);
         onError(err);
         readPending = true; // retry this entry from the pending list
         await sleep(retryDelayMs, signal);

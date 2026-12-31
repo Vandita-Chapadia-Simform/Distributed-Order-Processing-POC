@@ -5,6 +5,7 @@ import { createPool, migrate } from '@dop/db';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { closeOnSignals } from '@dop/http';
+import { DEFAULT_STUCK_AFTER_MS } from '@dop/streams';
 import { buildApp } from './app';
 import { createEmailQueue, createMailer, startEmailWorker } from './email';
 import { notificationMigrations } from './migrations';
@@ -21,6 +22,8 @@ const config = loadConfig(
     MAIL_FROM: z.string().min(1).default('orders@dop.example.test'),
     /** First retry delay of a failed send; each retry doubles it, with jitter. */
     EMAIL_BACKOFF_MS: z.coerce.number().int().positive().default(1000),
+    /** How long the consumer may work on one event before /health answers 503. */
+    STREAM_STUCK_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_STUCK_AFTER_MS),
   }),
 );
 
@@ -46,6 +49,7 @@ const notifier = await startNotifier({
   stream: ORDER_EVENTS_STREAM,
   group: 'notifications',
   consumer: `notifications-${process.pid}`,
+  stuckAfterMs: config.STREAM_STUCK_AFTER_MS,
   onError: (err) => console.error('notifier error:', err),
 });
 // A halted consumer must not keep reporting healthy.
@@ -54,6 +58,7 @@ notifier.done.catch(() => process.exit(1));
 const app = await buildApp({
   serviceName: 'notification-service',
   pool,
+  notifier,
   runtime: { notifier, worker, queue, pool, streamRedis, bullConnection },
 });
 // On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.

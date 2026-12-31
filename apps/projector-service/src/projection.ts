@@ -9,7 +9,7 @@ import {
   type TimelineEntry,
 } from '@dop/contracts';
 import { withTransaction, type Pool, type PoolClient } from '@dop/db';
-import { consume, ensureGroup, groupBacklog, HaltConsumer, resetGroup, type GroupBacklog } from '@dop/streams';
+import { consume, ensureGroup, type GroupBacklog, groupBacklog, HaltConsumer, resetGroup, watchProgress } from '@dop/streams';
 import type { Redis } from 'ioredis';
 
 /** Move the summary to `to` only if it is in `from`; any other status stays, and the version always advances. */
@@ -188,6 +188,8 @@ export interface ProjectorOptions {
   model?: ReadModel;
   blockMs?: number;
   retryDelayMs?: number;
+  /** How long one entry may take before `stuck()` reports it. */
+  stuckAfterMs?: number;
   onError?: (err: unknown) => void;
 }
 
@@ -207,6 +209,8 @@ export interface RunningProjector {
   readonly done: Promise<void>;
   /** Why the consumer halted, if it did. */
   halted(): Error | undefined;
+  /** Which entry it is stuck on, and why, if one has been failing for too long. It is still retrying. */
+  stuck(): string | undefined;
   /** How far behind the group is. */
   backlog(): Promise<GroupBacklog>;
   /** Where this read model stands: running or halted, and how far behind. */
@@ -220,7 +224,7 @@ export interface RunningProjector {
 
 /** Join the consumer group at the start of the stream and project every event. */
 export async function startProjector(opts: ProjectorOptions): Promise<RunningProjector> {
-  const { pool, redis, stream, group, consumer, blockMs, retryDelayMs, onError } = opts;
+  const { pool, redis, stream, group, consumer, blockMs, retryDelayMs, stuckAfterMs, onError } = opts;
   const model = opts.model ?? summaryModel;
   // A new group starts at the first entry, so a read model added later replays all history.
   await ensureGroup(redis, stream, group, '0');
@@ -228,11 +232,13 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
   let abort = new AbortController();
   let done: Promise<void>;
   let halted: Error | undefined;
+  let progress = watchProgress(stuckAfterMs);
   let rebuilding = false;
 
   const launch = () => {
     abort = new AbortController();
     halted = undefined;
+    progress = watchProgress(stuckAfterMs);
     const run = consume<unknown>({
       redis,
       stream,
@@ -242,6 +248,7 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
       blockMs,
       retryDelayMs,
       onError,
+      progress,
       handler: async (raw) => {
         await model.handle(pool, eventEnvelopeSchema.parse(raw));
       },
@@ -267,6 +274,7 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
       return done;
     },
     halted: () => halted,
+    stuck: () => (halted ? undefined : progress.stuck()),
     backlog: () => groupBacklog(redis, stream, group),
     async status() {
       const { lag, pending } = await groupBacklog(redis, stream, group);
