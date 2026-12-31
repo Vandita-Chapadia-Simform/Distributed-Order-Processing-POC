@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { orderSummarySchema, orderTimelineSchema, readModelsResponseSchema, type EventEnvelope } from '@dop/contracts';
-import { listDeadLetters, publishEvent, UnreadableEvent } from '@dop/streams';
+import { listDeadLetters, publishEvent, requestReplay, UnreadableEvent } from '@dop/streams';
 import { createTestApp, createTestDb, createTestRedis, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { analyticsModel } from './analytics';
@@ -93,6 +93,30 @@ describe('an event a read model cannot read', () => {
     await caughtUp();
     expect(await models()).toMatchObject({ summary: { blockedOrders: 1 }, analytics: { blockedOrders: 0 } });
     expect((await get('/customers/c1/stats')).json()).toMatchObject({ ordersPlaced: 1 });
+  });
+});
+
+describe('replaying the Dead letter of a read model', () => {
+  it('leaves the Order as if nothing had failed', async () => {
+    const [failed, control] = [randomUUID(), randomUUID()];
+    const history = (id: string) => [orderPlaced({}, id), stockReserved(id), paymentSucceeded(id)];
+    const events = history(failed);
+    unreadable.add(events[0]!.eventId);
+    for (const e of [...events, ...history(control)]) await publish(e);
+    await caughtUp();
+    expect((await get(`/orders/${failed}`)).statusCode).toBe(404);
+
+    unreadable.clear();
+    await requestReplay(rd.redis, { stream, group: 'projector' }, (await letters('projector'))[0]!.id, 5);
+    await waitFor(async () => !summary.isBlocked(failed));
+    const view = async (id: string) => {
+      const order = { ...(await get(`/orders/${id}`)).json(), orderId: 'any' };
+      const timeline = orderTimelineSchema.parse((await get(`/orders/${id}/timeline`)).json());
+      return { order, stale: timeline.stale, entries: timeline.entries.map((e) => [e.version, e.type]) };
+    };
+    expect(await view(failed)).toEqual(await view(control));
+    expect((await get('/customers/c1/stats')).json()).toMatchObject({ ordersPlaced: 2 });
+    expect(await models()).toMatchObject({ summary: { blockedOrders: 0, state: 'running' } });
   });
 });
 

@@ -268,7 +268,7 @@ const opsPaths = {
   '/dead-letters/replay': {
     post: {
       summary: 'Replay all dead letters',
-      description: 'Replays every dead letter, or those of one queue. Messages go back to their original queue, failed jobs are retried through BullMQ. One that was already replayed 5 times is refused and stays where it is.',
+      description: 'Replays every dead letter, or those of one queue. Messages go back to their original queue, failed jobs are retried through BullMQ, Stream events are handed to the consumer that failed on them. `replayed` means handed over: one that fails again comes back with a higher count. One that was already replayed 5 times is refused and stays where it is.',
       tags: ['dead letters'],
       parameters: [operatorHeader, queueQuery],
       responses: { '200': reply('What was replayed and what was refused, one result per dead letter', replayResponseSchema), '400': error('No operator, or invalid query'), '404': error('Unknown queue (`unknown_queue`)') },

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createTestRedis, waitFor, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { consume, countDeadLetters, ensureGroup, groupBacklog, listDeadLetters, openDeadLetters, publishEvent, readEvent, resetGroup, UnreadableEvent } from './index';
+import { consume, countDeadLetters, ensureGroup, groupBacklog, listDeadLetters, openDeadLetters, publishEvent, readEvent, requestReplay, resetGroup, UnreadableEvent } from './index';
 
 let rd: TestRedis;
 beforeAll(() => {
@@ -77,7 +77,7 @@ describe('an entry nobody can read', () => {
     const c = await t.start();
     await t.idle();
     expect(await t.list()).toEqual([
-      { id, streamId: 'a', type: 'StockReserved', attempts: 1, failureReason: expect.stringMatching(reason), failedAt: expect.any(String), failedService: 'test-service', data },
+      { id, streamId: 'a', type: 'StockReserved', attempts: 1, failureReason: expect.stringMatching(reason), failedAt: expect.any(String), failedService: 'test-service', data, replayCount: 0 },
     ]);
     expect(await countDeadLetters(rd.redis, t.target)).toBe(1);
     expect(t.errors[0]).toBeInstanceOf(UnreadableEvent);
@@ -142,6 +142,167 @@ describe('a failure that waiting can mend', () => {
     expect(t.seen).toEqual(['a:1', 'b:1']);
     expect(await t.list()).toEqual([]);
     await c.stop();
+  });
+});
+
+describe('a Replay', () => {
+  /** `bad` holds the `<order>:<version>` keys the handler cannot read, until a test takes them out. */
+  const breakable = async (name: string, ...keys: string[]) => {
+    const bad = new Set(keys);
+    const t = await setup(name, (key) => {
+      if (bad.has(key)) throw new UnreadableEvent(`cannot read ${key}`);
+    });
+    return { ...t, bad, replay: (id: string, max = 5) => requestReplay(rd.redis, t.target, id, max) };
+  };
+
+  it('handles the event, then those that waited, in order, and unblocks the Order', async () => {
+    const t = await breakable('replay', 'a:2');
+    for (const v of [1, 2, 3, 4]) await t.publish('a', v);
+    const c = await t.start();
+    await t.idle();
+    const [letter] = await t.list();
+    t.bad.clear();
+    expect(await t.replay(letter!.id)).toEqual({ outcome: 'replayed', replayCount: 1 });
+    await waitFor(async () => !c.deadLetters.isBlocked('a'));
+    await t.publish('a', 5);
+    await t.idle();
+    expect(t.seen).toEqual(['a:1', 'a:2', 'a:3', 'a:4', 'a:5']);
+    expect(await t.list()).toEqual([]);
+    await c.stop();
+  });
+
+  it('that fails again brings the Dead letter back with its count one higher, and the Order stays blocked', async () => {
+    const t = await breakable('again', 'a:1');
+    await t.publish('a', 1);
+    await t.publish('a', 2);
+    const c = await t.start();
+    await t.idle();
+    const [letter] = await t.list();
+    await t.replay(letter!.id);
+    const [back] = await waitFor(async () => { const l = await t.list(); return l.length > 0 && l; });
+    expect(back).toMatchObject({ id: letter!.id, replayCount: 1, attempts: 2 });
+    expect(c.deadLetters.isBlocked('a')).toBe(true);
+    expect(t.seen).toEqual([]);
+    await c.stop();
+  });
+
+  it('blocks the Order again on a later waiting event that cannot be read either', async () => {
+    const t = await breakable('second', 'a:1', 'a:3');
+    for (const v of [1, 2, 3, 4]) await t.publish('a', v);
+    const c = await t.start();
+    await t.idle();
+    const [first] = await t.list();
+    t.bad.delete('a:1');
+    await t.replay(first!.id);
+    const [second] = await waitFor(async () => { const l = await t.list(); return l.length > 0 && l; });
+    expect(second).toMatchObject({ streamId: 'a', failureReason: 'cannot read a:3', replayCount: 0 });
+    expect(t.seen).toEqual(['a:1', 'a:2']);
+    t.bad.clear();
+    await t.replay(second!.id);
+    await waitFor(async () => !c.deadLetters.isBlocked('a'));
+    expect(t.seen).toEqual(['a:1', 'a:2', 'a:3', 'a:4']); // nothing twice
+    await c.stop();
+  });
+
+  it('is refused at the limit, and unknown ids are not found', async () => {
+    const t = await breakable('limit', 'a:1');
+    await t.publish('a', 1);
+    const c = await t.start();
+    await t.idle();
+    const { id } = (await t.list())[0]!;
+    await t.replay(id, 1);
+    await waitFor(async () => (await t.list()).length === 1);
+    expect(await t.replay(id, 1)).toEqual({ outcome: 'refused', replayCount: 1 });
+    expect(await t.list()).toHaveLength(1);
+    expect(await t.replay('0-1')).toBeUndefined();
+    await c.stop();
+  });
+
+  it('asked for twice at once happens once', async () => {
+    const t = await breakable('twice', 'a:1');
+    await t.publish('a', 1);
+    const c = await t.start();
+    await t.idle();
+    await c.stop();
+    const { id } = (await t.list())[0]!;
+    const outcomes = await Promise.all([t.replay(id), t.replay(id)]);
+    expect(outcomes.filter(Boolean)).toEqual([{ outcome: 'replayed', replayCount: 1 }]);
+  });
+
+  it('asked for while the consumer is down happens when it starts', async () => {
+    const t = await breakable('down', 'a:1');
+    await t.publish('a', 1);
+    const first = await t.start();
+    await t.idle();
+    await first.stop();
+    t.bad.clear();
+    await t.replay((await t.list())[0]!.id);
+    const second = await t.start();
+    await waitFor(async () => !second.deadLetters.isBlocked('a'));
+    expect(t.seen).toEqual(['a:1']);
+    await second.stop();
+  });
+
+  it('rides out a temporary failure', async () => {
+    let outages = 0;
+    let broken = true;
+    const t = await setup('ride', (key) => {
+      if (key === 'a:1' && broken) throw new UnreadableEvent('not yet');
+      if (key === 'a:2' && outages < 3) {
+        outages++;
+        throw new Error('database is down');
+      }
+    });
+    await t.publish('a', 1);
+    await t.publish('a', 2);
+    const c = await t.start();
+    await t.idle();
+    broken = false;
+    await requestReplay(rd.redis, t.target, (await t.list())[0]!.id, 5);
+    await waitFor(async () => !c.deadLetters.isBlocked('a'));
+    expect(outages).toBe(3);
+    expect(t.seen.at(-1)).toBe('a:2');
+    expect(await t.list()).toEqual([]);
+    await c.stop();
+  });
+
+  it('works for an entry without an Order', async () => {
+    const t = await setup('orderless');
+    await t.raw({ data: '{not json' });
+    const c = await t.start();
+    await t.idle();
+    await requestReplay(rd.redis, t.target, (await t.list())[0]!.id, 5);
+    await waitFor(async () => (await t.list())[0]?.replayCount === 1);
+    await c.stop();
+  });
+
+  it('leaves the Stream and the other groups as they were', async () => {
+    const t = await breakable('alone', 'a:1');
+    await ensureGroup(rd.redis, t.stream, 'other');
+    await t.publish('a', 1);
+    const c = await t.start();
+    await t.idle();
+    t.bad.clear();
+    await t.replay((await t.list())[0]!.id);
+    await waitFor(async () => !c.deadLetters.isBlocked('a'));
+    expect(await rd.redis.xlen(t.stream)).toBe(1);
+    expect(await groupBacklog(rd.redis, t.stream, 'other')).toEqual({ lag: 1, pending: 0 });
+    await c.stop();
+  });
+
+  it('is forgotten by a reset of the group, but its count is not', async () => {
+    const t = await breakable('resetreplay', 'a:1');
+    await t.publish('a', 1);
+    const first = await t.start();
+    await t.idle();
+    await first.stop();
+    await t.replay((await t.list())[0]!.id);
+    await resetGroup(rd.redis, t.stream, 'g');
+    const second = await t.start();
+    await t.idle();
+    await new Promise((r) => setTimeout(r, 200)); // time for a leftover request to be carried out
+    expect(await t.list()).toMatchObject([{ replayCount: 1, attempts: 1 }]);
+    await second.stop();
   });
 });
 

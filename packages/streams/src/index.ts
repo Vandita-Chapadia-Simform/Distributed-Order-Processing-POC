@@ -1,8 +1,8 @@
 import type { Redis } from 'ioredis';
-import { clearDeadLetters, execAll, type DeadLetters, type EntryInfo } from './dead-letters';
+import { clearDeadLetters, entryInfo, execAll, type DeadLetters } from './dead-letters';
 import { UnreadableEvent } from './events';
 
-export { countDeadLetters, deadLetterStoreName, listDeadLetters, openDeadLetters, type DeadLetters, type GroupRef, type StreamDeadLetter } from './dead-letters';
+export { countDeadLetters, deadLetterStoreName, findDeadLetter, listDeadLetters, openDeadLetters, requestReplay, type DeadLetters, type GroupRef, type StreamDeadLetter } from './dead-letters';
 export { readEvent, readPayload, UnreadableEvent } from './events';
 
 export interface StreamEvent {
@@ -90,6 +90,33 @@ export interface Progress {
   stuck(): string | undefined;
 }
 
+/**
+ * Carry out the oldest Replay asked for; false when there is none. The request is dropped only with its outcome, so
+ * a crash or a temporary failure runs it again from the start: handlers skip what they already applied.
+ */
+async function replayNext<E>(deadLetters: DeadLetters, { handler, signal, progress, onError }: Pick<ConsumeOptions<E>, 'handler' | 'signal' | 'progress' | 'onError'>): Promise<boolean> {
+  const replay = await deadLetters.nextReplay();
+  if (!replay) return false;
+  progress?.started(replay.letter.id);
+  for (const id of replay.entryIds) {
+    if (signal?.aborted) return false;
+    try {
+      const entry = await deadLetters.read(id);
+      if (!entry) throw new UnreadableEvent('the entry is no longer in the Stream');
+      await handler(parseBody(entry.data) as E, id);
+    } catch (err) {
+      if (!(err instanceof UnreadableEvent)) throw err;
+      await deadLetters.replayFailed(replay, id, err.message);
+      progress?.succeeded();
+      onError?.(err);
+      return true;
+    }
+  }
+  await deadLetters.replayed(replay.letter);
+  progress?.succeeded();
+  return true;
+}
+
 /** What went wrong, in words: a refused connection to `localhost` is an AggregateError with a code and no message. */
 function describeError(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
@@ -141,16 +168,6 @@ export interface ConsumeOptions<E> {
   deadLetters?: DeadLetters;
 }
 
-/** What an entry's own fields say about it (`publishEvent` writes them beside the body). */
-function entryInfo(id: string, fields: string[]): EntryInfo {
-  const field = (name: string) => {
-    for (let i = 0; i < fields.length; i += 2) if (fields[i] === name) return fields[i + 1] || null;
-    return null;
-  };
-  const version = Number(field('version'));
-  return { id, streamId: field('streamId'), version: Number.isInteger(version) && version > 0 ? version : null, type: field('type'), data: field('data') ?? '' };
-}
-
 function parseBody(data: string): unknown {
   try {
     return JSON.parse(data);
@@ -178,7 +195,8 @@ type Entries = [string, [string, string[]][]][] | null;
 /**
  * Read a group's entries and acknowledge each after its handler succeeds (at-least-once).
  * Entries left pending by a failure or a crash are retried first. With `deadLetters`, an unreadable
- * entry is set aside and its Order's later entries wait behind it. Resolves when the signal aborts;
+ * entry is set aside and its Order's later entries wait behind it, until a Replay, which is carried out
+ * here between reads so that it never races with a normal event. Resolves when the signal aborts;
  * rejects when a handler throws HaltConsumer.
  */
 export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
@@ -187,6 +205,19 @@ export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
   let failing: { entryId: string; attempts: number } | undefined;
 
   while (!signal?.aborted) {
+    // Entries already in hand come first; then what Operators asked for; then new entries.
+    if (deadLetters && !readPending) {
+      try {
+        while (await replayNext(deadLetters, { handler, signal, progress, onError }));
+      } catch (err) {
+        if (err instanceof HaltConsumer) throw err;
+        progress?.failed(err);
+        onError(err);
+        await sleep(retryDelayMs, signal);
+        continue;
+      }
+      if (signal?.aborted) break;
+    }
     const args: (string | number)[] = ['GROUP', group, consumer, 'COUNT', count];
     if (!readPending) args.push('BLOCK', blockMs);
     args.push('STREAMS', stream, readPending ? '0' : '>');
