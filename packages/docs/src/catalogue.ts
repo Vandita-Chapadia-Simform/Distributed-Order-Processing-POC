@@ -134,7 +134,7 @@ const projectorPaths = {
   '/orders/{id}': {
     get: {
       summary: 'Read an order summary',
-      description: 'The current state of an order, from the read model. Eventually consistent: just after placing an order it can answer 404. `stale: true` marks an order that waits behind an event the read model cannot read: this is its last good state.',
+      description: 'The current state of an order, from the read model. Eventually consistent: just after placing an order it can answer 404. `stale: true` marks an order the read model stopped advancing, because it cannot read one of its events: this is its last good state.',
       tags: ['orders'],
       parameters: [idPath('The order')],
       responses: { '200': reply('The order summary', orderSummarySchema), '400': error('The id is not a uuid'), '404': notVisible },
@@ -152,7 +152,7 @@ const projectorPaths = {
   '/admin/read-models': {
     get: {
       summary: 'List the read models',
-      description: 'Each read model with its consumer group, whether it runs or halted, and how far behind the Stream it is. `caughtUp` is true when it has nothing left to read or acknowledge. `blockedOrders` counts the orders that wait behind a dead letter in it.',
+      description: 'Each read model with its consumer group, whether it runs or halted, and how far behind the Stream it is. `caughtUp` is true when it has nothing left to read or acknowledge. `blockedOrders` counts the orders that wait behind a dead letter in it, `discardedOrders` those frozen because an Operator discarded one.',
       tags: ['admin'],
       responses: { '200': reply('The read models', readModelsResponseSchema) },
     },
@@ -169,7 +169,7 @@ const projectorPaths = {
   '/orders/{id}/timeline': {
     get: {
       summary: 'Read the history of an order',
-      description: 'What happened to the order, who did it and when, oldest first. `stale: true` means later events are waiting behind one that cannot be read.',
+      description: 'What happened to the order, who did it and when, oldest first. `stale: true` means an event could not be read, and later ones are missing here.',
       tags: ['orders'],
       parameters: [idPath('The order')],
       responses: { '200': reply('The Order history', orderTimelineSchema), '400': error('The id is not a uuid'), '404': notVisible },
@@ -291,7 +291,7 @@ const opsPaths = {
   '/dead-letters/{queue}/{id}': {
     delete: {
       summary: 'Discard one dead letter',
-      description: 'Removes it for good and records the operator in the audit log.',
+      description: 'Removes it for good and records the operator in the audit log. Discarding a Stream event freezes its order in that read model (`stale: true`) until a rebuild.',
       tags: ['dead letters'],
       parameters: [...itemPath, operatorHeader],
       responses: { '204': reply('Discarded'), '400': error('No operator (`operator_required`)'), '404': error('No such dead letter (`dead_letter_not_found`)') },

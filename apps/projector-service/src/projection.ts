@@ -210,8 +210,8 @@ export interface RunningProjector {
   halted(): Error | undefined;
   /** Which entry it is stuck on, and why, if one has been failing for too long. It is still retrying. */
   stuck(): string | undefined;
-  /** Whether the Order waits behind a Dead letter here, so what this read model says of it is out of date. */
-  isBlocked(orderId: string): boolean;
+  /** Whether what this read model says of the Order is out of date: it waits behind a Dead letter, or a Discard froze it. */
+  isStale(orderId: string): boolean;
   /** How far behind the group is. */
   backlog(): Promise<GroupBacklog>;
   /** Where this read model stands: running or halted, and how far behind. */
@@ -279,11 +279,11 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
     },
     halted: () => halted,
     stuck: () => (halted ? undefined : progress.stuck()),
-    isBlocked: (orderId) => deadLetters.isBlocked(orderId),
+    isStale: (orderId) => deadLetters.isBlocked(orderId) || deadLetters.isFrozen(orderId),
     backlog: () => groupBacklog(redis, stream, group),
     async status() {
       const { lag, pending } = await groupBacklog(redis, stream, group);
-      return { name: model.name, group, state: halted ? 'halted' : 'running', reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0, blockedOrders: deadLetters.blockedCount() };
+      return { name: model.name, group, state: halted ? 'halted' : 'running', reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0, blockedOrders: deadLetters.blockedCount(), discardedOrders: deadLetters.discardedCount() };
     },
     stop: stopConsumer,
     async rebuild() {

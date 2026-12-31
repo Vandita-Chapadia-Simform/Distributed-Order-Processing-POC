@@ -123,7 +123,7 @@ export const orderSummarySchema = z.object({
   simulate: simulationModeSchema,
   placedAt: z.iso.datetime(),
   version: z.number().int().positive(),
-  /** Only on a Blocked Order: this is its last good state, and later events are waiting. */
+  /** Only on an Order this read model has stopped advancing, blocked or discarded: this is its last good state. */
   stale: z.literal(true).optional(),
 });
 export type OrderSummary = z.infer<typeof orderSummarySchema>;
@@ -167,6 +167,8 @@ export const readModelStatusSchema = z.object({
   caughtUp: z.boolean(),
   /** Orders that wait behind a Dead letter in this group. They do not count as lag. */
   blockedOrders: z.number().int().nonnegative().optional(),
+  /** Orders frozen because an Operator discarded one of their events here; a rebuild starts them over. */
+  discardedOrders: z.number().int().nonnegative().optional(),
 });
 export type ReadModelStatus = z.infer<typeof readModelStatusSchema>;
 

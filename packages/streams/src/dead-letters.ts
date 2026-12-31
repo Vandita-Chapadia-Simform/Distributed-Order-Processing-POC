@@ -28,11 +28,11 @@ export const deadLetterStoreName = ({ stream, group }: GroupRef) => `${stream}.$
  * A group's state in Redis: its Dead letters by entry id, the Dead letter each Blocked Order waits behind, and per
  * Blocked Order the ids of the entries that wait, in version order. `replays` counts Replays by entry id and outlives a
  * reset of the group; `requests` is what Operators asked for and the consumer has not done yet, oldest first,
- * each as `<action>:<Dead letter>`.
+ * each as `<action>:<Dead letter>`. `discarded` names the Orders frozen by a Discard, with the entry given up.
  */
 const keysOf = (ref: GroupRef) => {
   const name = deadLetterStoreName(ref);
-  return { letters: name, blocked: `${name}:blocked`, replays: `${name}:replays`, requests: `${name}:requests`, waiting: (streamId: string) => `${name}:waiting:${streamId}` };
+  return { letters: name, blocked: `${name}:blocked`, discarded: `${name}:discarded`, replays: `${name}:replays`, requests: `${name}:requests`, waiting: (streamId: string) => `${name}:waiting:${streamId}` };
 };
 
 /** Run queued commands as one transaction; throws if any of them failed. */
@@ -90,11 +90,24 @@ function compareIds(a: string, b: string): number {
   return aMs - bMs || aSeq - bSeq;
 }
 
+const REQUEST_DISCARD = `
+local letter = redis.call('HGET', KEYS[1], ARGV[1])
+if not letter then return 0 end
+redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('RPUSH', KEYS[2], 'discard:' .. letter)
+return 1`;
+
+/** Give a Dead letter up for good: it leaves the list, and the group's consumer settles its Order. False when there is no such one. */
+export async function requestDiscard(redis: Redis, ref: GroupRef, id: string): Promise<boolean> {
+  const keys = keysOf(ref);
+  return (await redis.eval(REQUEST_DISCARD, 2, keys.letters, keys.requests, id)) === 1;
+}
+
 /** Queue the removal of everything kept for a group, except its replay counts. Its consumer must be stopped. */
 export async function clearDeadLetters(redis: Redis, ref: GroupRef, multi: ChainableCommander): Promise<void> {
   const keys = keysOf(ref);
   const blocked = await redis.hkeys(keys.blocked);
-  multi.del(keys.letters, keys.blocked, keys.requests, ...blocked.map(keys.waiting));
+  multi.del(keys.letters, keys.blocked, keys.discarded, keys.requests, ...blocked.map(keys.waiting));
 }
 
 /** What the entry itself says it is, apart from its body: known even when the body cannot be read. */
@@ -106,20 +119,32 @@ export interface EntryInfo {
   data: string;
 }
 
+/** What an Operator asked of the group's consumer. */
+export interface OperatorRequest {
+  action: 'replay' | 'discard';
+  letter: StreamDeadLetter;
+  entryIds: string[];
+}
+
 /** A group's Dead letters and Blocked Orders, as its one consumer keeps them. */
 export interface DeadLetters {
   isBlocked(streamId: string): boolean;
   blockedCount(): number;
+  /** Whether a Discard froze the Order: nothing of it is handled any more. */
+  isFrozen(streamId: string): boolean;
+  discardedCount(): number;
   /** Set the entry aside behind its Order's Dead letter, and acknowledge it. */
   wait(entry: EntryInfo & { streamId: string }): Promise<void>;
   /** Make the entry a Dead letter, block its Order if it names one, and acknowledge it. */
   add(entry: EntryInfo, failure: { reason: string; attempts: number }): Promise<void>;
-  /** The oldest Replay asked for and not done: its Dead letter, and the entries to handle, in order. */
-  nextReplay(): Promise<{ letter: StreamDeadLetter; entryIds: string[] } | undefined>;
+  /** The oldest request not done: its Dead letter, and that entry and those waiting behind it, in order. */
+  nextRequest(): Promise<OperatorRequest | undefined>;
+  /** Carry out a Discard: freeze the Order, forget what waited, and drop the request. */
+  discarded(letter: StreamDeadLetter): Promise<void>;
   /** Every entry of the Replay was handled: unblock the Order and drop the request. */
   replayed(letter: StreamDeadLetter): Promise<void>;
   /** One entry of the Replay cannot be read: it is the Order's Dead letter now. Those before it are done. */
-  replayFailed(replay: { letter: StreamDeadLetter; entryIds: string[] }, failedId: string, reason: string): Promise<void>;
+  replayFailed(replay: OperatorRequest, failedId: string, reason: string): Promise<void>;
   /** An entry's own fields, read from the Stream again. */
   read(entryId: string): Promise<EntryInfo | undefined>;
 }
@@ -142,6 +167,7 @@ export function entryInfo(id: string, fields: string[]): EntryInfo {
 export async function openDeadLetters({ redis, service, ...ref }: GroupRef & { redis: Redis; service: string }): Promise<DeadLetters> {
   const keys = keysOf(ref);
   const blocked = new Set(await redis.hkeys(keys.blocked));
+  const frozen = new Set(await redis.hkeys(keys.discarded));
   const read = async (entryId: string) => {
     const [found] = await redis.xrange(ref.stream, entryId, entryId);
     return found && entryInfo(entryId, found[1]);
@@ -150,6 +176,8 @@ export async function openDeadLetters({ redis, service, ...ref }: GroupRef & { r
     read,
     isBlocked: (streamId) => blocked.has(streamId),
     blockedCount: () => blocked.size,
+    isFrozen: (streamId) => frozen.has(streamId),
+    discardedCount: () => frozen.size,
     async wait(entry) {
       await execAll(redis.multi().zadd(keys.waiting(entry.streamId), entry.version ?? 0, entry.id).xack(ref.stream, ref.group, entry.id));
     },
@@ -163,12 +191,23 @@ export async function openDeadLetters({ redis, service, ...ref }: GroupRef & { r
       await execAll(multi.xack(ref.stream, ref.group, id));
       if (order !== null) blocked.add(order);
     },
-    async nextReplay() {
+    async nextRequest() {
       const json = await redis.lindex(keys.requests, 0);
       if (json === null || json === undefined) return undefined;
-      const letter = JSON.parse(json.slice(json.indexOf(':') + 1)) as StreamDeadLetter;
+      const split = json.indexOf(':');
+      const action = json.slice(0, split) as OperatorRequest['action'];
+      const letter = JSON.parse(json.slice(split + 1)) as StreamDeadLetter;
       const waiting = letter.streamId === null ? [] : await redis.zrange(keys.waiting(letter.streamId), 0, -1);
-      return { letter, entryIds: [letter.id, ...waiting] };
+      return { action, letter, entryIds: [letter.id, ...waiting] };
+    },
+    async discarded({ id, streamId }) {
+      const multi = redis.multi().lpop(keys.requests);
+      if (streamId !== null) multi.hset(keys.discarded, streamId, id).hdel(keys.blocked, streamId).del(keys.waiting(streamId));
+      await execAll(multi);
+      if (streamId !== null) {
+        frozen.add(streamId);
+        blocked.delete(streamId);
+      }
     },
     async replayed({ id, streamId }) {
       const multi = redis.multi().lpop(keys.requests).hdel(keys.replays, id);

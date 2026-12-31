@@ -185,7 +185,7 @@ describe('the admin API of the read models', () => {
     const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const res = await app.inject({ method: 'GET', url: '/admin/read-models' });
     expect(res.statusCode).toBe(200);
-    expect(readModelsResponseSchema.parse(res.json()).readModels).toEqual([{ name: 'summary', group: 'projector', state: 'running', reason: null, lag: 0, pending: 0, caughtUp: true, blockedOrders: 0 }]);
+    expect(readModelsResponseSchema.parse(res.json()).readModels).toEqual([{ name: 'summary', group: 'projector', state: 'running', reason: null, lag: 0, pending: 0, caughtUp: true, blockedOrders: 0, discardedOrders: 0 }]);
     await app.close();
     await projector.stop();
   });

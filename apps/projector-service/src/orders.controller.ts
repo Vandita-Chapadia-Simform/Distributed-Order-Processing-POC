@@ -18,9 +18,9 @@ export class OrdersController {
     @Inject(PROJECTORS) private readonly projectors: RunningProjector[],
   ) {}
 
-  /** `{ stale: true }` for an Order that waits behind a Dead letter in the read model served here, else nothing. */
+  /** `{ stale: true }` for an Order that is blocked or frozen in the read model served here, else nothing. */
   private staleness(orderId: string): { stale?: true } {
-    return this.projectors.some((p) => p.name === summaryModel.name && p.isBlocked(orderId)) ? { stale: true } : {};
+    return this.projectors.some((p) => p.name === summaryModel.name && p.isStale(orderId)) ? { stale: true } : {};
   }
 
   @Get('{:id}')

@@ -2,7 +2,7 @@ import type { Redis } from 'ioredis';
 import { clearDeadLetters, entryInfo, execAll, type DeadLetters } from './dead-letters';
 import { UnreadableEvent } from './events';
 
-export { countDeadLetters, deadLetterStoreName, findDeadLetter, listDeadLetters, openDeadLetters, requestReplay, type DeadLetters, type GroupRef, type StreamDeadLetter } from './dead-letters';
+export { countDeadLetters, deadLetterStoreName, findDeadLetter, listDeadLetters, openDeadLetters, requestDiscard, requestReplay, type DeadLetters, type GroupRef, type StreamDeadLetter } from './dead-letters';
 export { readEvent, readPayload, UnreadableEvent } from './events';
 
 export interface StreamEvent {
@@ -91,12 +91,16 @@ export interface Progress {
 }
 
 /**
- * Carry out the oldest Replay asked for; false when there is none. The request is dropped only with its outcome, so
+ * Carry out the oldest Replay or Discard asked for; false when there is none. The request is dropped only with its outcome, so
  * a crash or a temporary failure runs it again from the start: handlers skip what they already applied.
  */
-async function replayNext<E>(deadLetters: DeadLetters, { handler, signal, progress, onError }: Pick<ConsumeOptions<E>, 'handler' | 'signal' | 'progress' | 'onError'>): Promise<boolean> {
-  const replay = await deadLetters.nextReplay();
+async function nextRequest<E>(deadLetters: DeadLetters, { handler, signal, progress, onError }: Pick<ConsumeOptions<E>, 'handler' | 'signal' | 'progress' | 'onError'>): Promise<boolean> {
+  const replay = await deadLetters.nextRequest();
   if (!replay) return false;
+  if (replay.action === 'discard') {
+    await deadLetters.discarded(replay.letter);
+    return true;
+  }
   progress?.started(replay.letter.id);
   for (const id of replay.entryIds) {
     if (signal?.aborted) return false;
@@ -195,8 +199,8 @@ type Entries = [string, [string, string[]][]][] | null;
 /**
  * Read a group's entries and acknowledge each after its handler succeeds (at-least-once).
  * Entries left pending by a failure or a crash are retried first. With `deadLetters`, an unreadable
- * entry is set aside and its Order's later entries wait behind it, until a Replay, which is carried out
- * here between reads so that it never races with a normal event. Resolves when the signal aborts;
+ * entry is set aside and its Order's later entries wait behind it, until a Replay or Discard, which is
+ * carried out here between reads so that it never races with a normal event. Resolves when the signal aborts;
  * rejects when a handler throws HaltConsumer.
  */
 export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
@@ -208,7 +212,7 @@ export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
     // Entries already in hand come first; then what Operators asked for; then new entries.
     if (deadLetters && !readPending) {
       try {
-        while (await replayNext(deadLetters, { handler, signal, progress, onError }));
+        while (await nextRequest(deadLetters, { handler, signal, progress, onError }));
       } catch (err) {
         if (err instanceof HaltConsumer) throw err;
         progress?.failed(err);
@@ -236,7 +240,9 @@ export async function consume<E>(opts: ConsumeOptions<E>): Promise<void> {
       const entry = entryInfo(entryId, fields);
       progress?.started(entryId);
       try {
-        if (deadLetters && entry.streamId !== null && entry.version !== null && deadLetters.isBlocked(entry.streamId)) {
+        if (deadLetters && entry.streamId !== null && deadLetters.isFrozen(entry.streamId)) {
+          await redis.xack(stream, group, entryId); // given up by an Operator: applying it over the missing event would be wrong
+        } else if (deadLetters && entry.streamId !== null && entry.version !== null && deadLetters.isBlocked(entry.streamId)) {
           await deadLetters.wait({ ...entry, streamId: entry.streamId });
         } else {
           try {
