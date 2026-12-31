@@ -18,7 +18,7 @@ export interface OrderRuntimeOptions {
   bullPrefix?: string;
   /** How long a payment may take to answer before its order expires. */
   paymentDeadlineMs?: number;
-  /** How long a stock reservation may take to be answered before its order expires. */
+  /** How long a stock reservation may take to be answered before its order ends without it. */
   reservationDeadlineMs?: number;
   /** First delay between attempts of a failed deadline job; it doubles each time. */
   deadlineBackoffMs?: number;

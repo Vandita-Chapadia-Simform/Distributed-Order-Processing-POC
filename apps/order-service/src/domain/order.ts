@@ -249,8 +249,9 @@ const CANCELLABLE: readonly string[] = ['Placed', 'StockReserved', 'Paid'];
 const isCancellable = (status: OrderState['status']): status is CancellableStatus => CANCELLABLE.includes(status);
 
 /**
- * The command a Cancelling order still waits on from before the cancel arrived. A cancel never
- * abandons it: the order waits for the reply, or for the deadline of that step, so there is still one command outstanding, then compensates.
+ * The command a Cancelling order still waits on from before the cancel arrived. A cancel never abandons it, so
+ * there is still one command outstanding. The wait ends with the reply, or with that step's deadline if it has
+ * one (the commit has none); then the order compensates.
  */
 export function awaitedBeforeCancel(state: OrderState): 'ReserveStock' | 'ChargePayment' | 'CommitStock' | null {
   switch (state.cancelledFrom) {

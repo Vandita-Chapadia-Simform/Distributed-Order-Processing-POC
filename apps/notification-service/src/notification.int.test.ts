@@ -102,12 +102,13 @@ describe('emails for order events', () => {
   });
 
   it.each([
-    { end: 'OrderExpired', reason: 'reservation_timeout', says: 'could not reserve your items in time' },
-    { end: 'OrderCancelled', reason: 'changed my mind', says: 'is cancelled (changed my mind)' },
-  ])('sends one email in all for an order whose stock was reserved too late: $end', async ({ end, reason, says }) => {
+    { end: 'OrderExpired', before: [], reason: 'reservation_timeout', says: 'could not reserve your items in time' },
+    { end: 'OrderCancelled', before: ['CancellationRequested'], reason: 'changed my mind', says: 'is cancelled (changed my mind)' },
+  ])('sends one email in all for an order whose stock was reserved too late: $end', async ({ end, before, reason, says }) => {
     const { orderId, to } = await placeOrder();
     const reservationId = randomUUID();
     const history: [string, unknown][] = [
+      ...before.map((type): [string, unknown] => [type, { reason, fromState: 'Placed' }]),
       ['ReservationTimedOut', { deadlineAt: '2026-12-13T10:01:00.000Z' }],
       [end, { reason }],
       ['LateReservationIgnored', { reservationId }],
