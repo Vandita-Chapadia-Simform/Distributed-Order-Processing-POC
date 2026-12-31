@@ -39,19 +39,18 @@ export const reservationDeadline: StepDeadline = {
 };
 
 export interface DeadlineQueueOptions {
-  /** Which deadline; the Payment deadline unless given. */
-  step?: StepDeadline;
+  step: StepDeadline;
   connection: ConnectionOptions;
   /** Redis key prefix, to keep a test's jobs apart from everyone else's. */
   prefix?: string;
 }
 
-export function createDeadlineQueue({ step = paymentDeadline, connection, prefix }: DeadlineQueueOptions): Queue<DeadlineJob> {
+export function createDeadlineQueue({ step, connection, prefix }: DeadlineQueueOptions): Queue<DeadlineJob> {
   return new Queue<DeadlineJob>(step.queue, { connection, ...(prefix ? { prefix } : {}) });
 }
 
 export interface DeadlineScheduleOptions {
-  step?: StepDeadline;
+  step: StepDeadline;
   /** How long the step may take to answer. */
   delayMs: number;
   backoffMs?: number;
@@ -62,7 +61,7 @@ export interface DeadlineScheduleOptions {
  * The relay is at-least-once, and BullMQ ignores an add under an id it already holds, so a repeated
  * row never starts a second deadline.
  */
-export function schedulePublisher(queue: Queue<DeadlineJob>, { step = paymentDeadline, delayMs, backoffMs = 1000 }: DeadlineScheduleOptions): Publisher {
+export function schedulePublisher(queue: Queue<DeadlineJob>, { step, delayMs, backoffMs = 1000 }: DeadlineScheduleOptions): Publisher {
   return async (row) => {
     if (row.routingKey !== step.queue) throw new Error(`No job queue "${row.routingKey}" to schedule on`);
     const job = deadlineJobSchema.parse(row.message);
@@ -76,7 +75,7 @@ export function schedulePublisher(queue: Queue<DeadlineJob>, { step = paymentDea
 }
 
 export interface DeadlineHandlerDeps {
-  step?: StepDeadline;
+  step: StepDeadline;
   pool: Pool;
   catalogue: Catalogue;
 }
@@ -86,7 +85,7 @@ export interface DeadlineHandlerDeps {
  * what follows from it; otherwise nothing is recorded. The new events and any command commit in one
  * transaction, so a failed attempt leaves nothing behind for the retry.
  */
-export function createDeadlineHandler({ step = paymentDeadline, pool, catalogue }: DeadlineHandlerDeps) {
+export function createDeadlineHandler({ step, pool, catalogue }: DeadlineHandlerDeps) {
   return async (job: DeadlineJob, { deadlineAt, jobId }: { deadlineAt: string; jobId: string }): Promise<void> => {
     await withTransaction(pool, async (client) => {
       const history = await readStream(client, job.orderId);
@@ -114,7 +113,7 @@ export interface DeadlineWorkerOptions extends DeadlineQueueOptions {
 }
 
 /** The worker that fires deadline jobs. A failed attempt is retried by BullMQ, then stays in its failed set. */
-export function startDeadlineWorker({ step = paymentDeadline, connection, prefix, handler }: DeadlineWorkerOptions): Worker<DeadlineJob> {
+export function startDeadlineWorker({ step, connection, prefix, handler }: DeadlineWorkerOptions): Worker<DeadlineJob> {
   return new Worker<DeadlineJob>(
     step.queue,
     async (job) => {

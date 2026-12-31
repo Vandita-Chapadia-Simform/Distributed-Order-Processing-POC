@@ -101,6 +101,26 @@ describe('emails for order events', () => {
     expect(await logOf(event.eventId)).toMatchObject({ template: expect.any(String), recipient: to, order_id: orderId });
   });
 
+  it('sends one email in all for an order whose stock was reserved too late, saying so', async () => {
+    const { orderId, to } = await placeOrder();
+    const reservationId = randomUUID();
+    const history: [string, unknown][] = [
+      ['ReservationTimedOut', { deadlineAt: '2026-12-13T10:01:00.000Z' }],
+      ['OrderExpired', { reason: 'reservation_timeout' }],
+      ['LateReservationIgnored', { reservationId }],
+      ['StockReleased', { reservationId }],
+    ];
+    for (const [i, [type, payload]] of history.entries()) await publishEvent(rd.redis, rd.stream, orderEvent(type, orderId, i + 2, payload));
+    // another order's email proves the consumer got past them all
+    const other = await placeOrder();
+    await publishEvent(rd.redis, rd.stream, orderEvent('OrderConfirmed', other.orderId, 2, { total: 1 }));
+    await waitFor(async () => (await mailTo(other.to)).length === 1);
+    const [mail, ...more] = await waitFor(async () => { const found = await mailTo(to); return found.length > 0 && found; });
+    expect(more).toEqual([]);
+    const body = (await (await fetch(`${testMailpit.api}/api/v1/message/${mail!.ID}`)).json()) as { Text: string };
+    expect(body.Text).toContain('could not reserve your items in time');
+  });
+
   it('puts the order facts in the body', async () => {
     const { orderId, to } = await placeOrder();
     await publishEvent(rd.redis, rd.stream, orderEvent('OrderConfirmed', orderId, 2, { total: 5998 }));

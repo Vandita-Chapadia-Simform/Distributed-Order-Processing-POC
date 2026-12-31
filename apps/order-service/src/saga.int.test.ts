@@ -36,7 +36,7 @@ import { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCancelOrder } from './cancel-order';
-import { createDeadlineHandler, createDeadlineQueue, reservationDeadline } from './deadline';
+import { createDeadlineHandler, createDeadlineQueue, paymentDeadline, reservationDeadline } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
 import { ConcurrencyError, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
@@ -72,7 +72,7 @@ beforeAll(async () => {
     );
   }
   bullConnection = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
-  deadlineQueue = createDeadlineQueue({ connection: bullConnection, prefix: bullPrefix });
+  deadlineQueue = createDeadlineQueue({ step: paymentDeadline, connection: bullConnection, prefix: bullPrefix });
   reservationQueue = createDeadlineQueue({ step: reservationDeadline, connection: bullConnection, prefix: bullPrefix });
   runtime = await startOrderRuntime({
     pool: db.pool,
@@ -174,13 +174,23 @@ const cancelOrder = (orderId: string, reason = 'customer_request') =>
 const DEADLINE_AT = '2026-12-13T10:00:30.000Z';
 /** What the deadline worker does when the deadline job of an order fires. */
 const fireDeadline = (orderId: string) =>
-  createDeadlineHandler({ pool: db.pool, catalogue: seedCatalogue })({ orderId }, { deadlineAt: DEADLINE_AT, jobId: paymentDeadlineJobId(orderId) });
+  createDeadlineHandler({ step: paymentDeadline, pool: db.pool, catalogue: seedCatalogue })({ orderId }, { deadlineAt: DEADLINE_AT, jobId: paymentDeadlineJobId(orderId) });
 /** The same for the Reservation deadline. */
 const fireReservationDeadline = (orderId: string) =>
   createDeadlineHandler({ step: reservationDeadline, pool: db.pool, catalogue: seedCatalogue })(
     { orderId },
     { deadlineAt: DEADLINE_AT, jobId: reservationDeadlineJobId(orderId) },
   );
+/** A deadline job that loses the version check fails that attempt, and BullMQ runs the next one. */
+async function withRetry(fire: () => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fire();
+    } catch (err) {
+      if (!(err instanceof ConcurrencyError) || attempt >= 3) throw err;
+    }
+  }
+}
 const history = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
 const reaches = (orderId: string, type: string) => waitFor(async () => (await history(orderId)).includes(type));
 
@@ -514,16 +524,7 @@ describe('Reservation deadline fires', () => {
   it('together with the reserved reply: the order carries on, or it expires and the stock is released once', async () => {
     const orders = await Promise.all(Array.from({ length: 12 }, () => place()));
     await Promise.all(orders.map((id) => commandsFor(id)));
-    const fireWithRetry = async (id: string) => {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          return await fireReservationDeadline(id);
-        } catch (err) {
-          if (!(err instanceof ConcurrencyError) || attempt >= 3) throw err; // BullMQ runs the next attempt
-        }
-      }
-    };
-    await Promise.all(orders.flatMap((id) => [fireWithRetry(id), sendReply(reserved(id))]));
+    await Promise.all(orders.flatMap((id) => [withRetry(() => fireReservationDeadline(id)), sendReply(reserved(id))]));
     for (const id of orders) await commandsFor(id, 2);
     await settled();
     for (const id of orders) {
@@ -915,16 +916,6 @@ describe('a cancel racing the other replies', () => {
     for (const id of ids) await waitFor(async () => (await history(id)).includes('CancellationRequested'));
   };
   const count = (list: string[], type: string) => list.filter((t) => t === type).length;
-  /** A deadline job that loses the version check fails that attempt, and BullMQ runs the next one. */
-  const fireDeadlineWithRetry = async (id: string) => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await fireDeadline(id);
-      } catch (err) {
-        if (!(err instanceof ConcurrencyError) || attempt >= 3) throw err;
-      }
-    }
-  };
 
   it('cancel and the payment reply together: the payment is refunded once if it was taken, and the order ends Cancelled', async () => {
     const orders = await Promise.all(Array.from({ length: 10 }, () => orderAt('reserved')));
@@ -977,7 +968,7 @@ describe('a cancel racing the other replies', () => {
   it('cancel and the Payment deadline together: the cancel wins and the order ends Cancelled, or the deadline wins and the cancel is refused while the order expires', async () => {
     const orders = await Promise.all(Array.from({ length: 10 }, () => orderAt('reserved', 'hang')));
     const results = await Promise.all(
-      orders.flatMap((id) => [cancelOrder(id).then(() => 'cancelled', (e: unknown) => (e as { code?: string }).code), fireDeadlineWithRetry(id)]),
+      orders.flatMap((id) => [cancelOrder(id).then(() => 'cancelled', (e: unknown) => (e as { code?: string }).code), withRetry(() => fireDeadline(id))]),
     );
     expect(results.filter((r) => typeof r === 'string' && r !== 'cancelled' && r !== 'order_not_cancellable')).toEqual([]);
 

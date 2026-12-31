@@ -27,5 +27,6 @@ An Order whose Reservation is not answered within the Reservation deadline (60 s
 - After an outage, inventory-service reserves and then releases stock for Orders that have already expired. Another Order can be rejected as out of stock in that moment.
 - If the Release fails, it is a Dead letter in `inventory.commands.dlq`, and the stock stays reserved until an Operator replays it. The Order itself shows nothing of this beyond a `LateReservationIgnored` without a `StockReleased`.
 - A backlog in inventory-service longer than the deadline expires healthy Orders, because the time spent waiting in the queue counts.
+- The clock starts when the outbox relay schedules the job, normally within a second of placement. If order-service or RabbitMQ is down at that moment it starts when they are back, so the command still gets its full time.
 - Orders already in `Placed` when this is deployed have no deadline. They end as before: by a reply, or by a Replay of the Dead letter.
 - The new event types are permanent, because Order histories are never rewritten. The projector already records unknown types in the timeline, so an older one does not halt on them.

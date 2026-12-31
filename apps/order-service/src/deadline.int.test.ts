@@ -37,7 +37,7 @@ beforeAll(async () => {
     await rabbit.channel.consume(q, (m) => void (m && sent.push(JSON.parse(m.content.toString()))), { noAck: true });
   }
   bull = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
-  queue = createDeadlineQueue({ connection: bull, prefix: bullPrefix });
+  queue = createDeadlineQueue({ step: paymentDeadline, connection: bull, prefix: bullPrefix });
   reservations = createDeadlineQueue({ step: reservationDeadline, connection: bull, prefix: bullPrefix });
   runtime = await startOrderRuntime({
     pool: db.pool,
@@ -147,7 +147,7 @@ describe('retrying a deadline job', () => {
   it('is tried 3 times in all: a handler that fails twice succeeds on the third attempt, one that always fails ends in the failed set', async () => {
     // A second queue on its own prefix, so the runtime's worker does not pick these jobs up.
     const prefix = `bull.${randomUUID().slice(0, 8)}`;
-    const q = createDeadlineQueue({ connection: bull, prefix });
+    const q = createDeadlineQueue({ step: paymentDeadline, connection: bull, prefix });
     const attempts = new Map<string, number>();
     const handler = (async (job: { orderId: string }) => {
       const n = (attempts.get(job.orderId) ?? 0) + 1;
@@ -158,10 +158,10 @@ describe('retrying a deadline job', () => {
     }) as ReturnType<typeof createDeadlineHandler>;
     const flakyOrder = randomUUID();
     const brokenOrder = randomUUID();
-    worker = startDeadlineWorker({ connection: bull, prefix, handler });
+    worker = startDeadlineWorker({ step: paymentDeadline, connection: bull, prefix, handler });
     try {
       // The jobs are added by the publisher the relay uses, so its attempts and backoff are what is tested.
-      const publish = schedulePublisher(q, { delayMs: 1, backoffMs: 20 });
+      const publish = schedulePublisher(q, { step: paymentDeadline, delayMs: 1, backoffMs: 20 });
       for (const orderId of [flakyOrder, brokenOrder]) {
         await publish({ id: 0, destination: 'schedule', routingKey: PAYMENT_DEADLINE_QUEUE, message: { orderId } });
       }
