@@ -134,7 +134,7 @@ const projectorPaths = {
   '/orders/{id}': {
     get: {
       summary: 'Read an order summary',
-      description: 'The current state of an order, from the read model. Eventually consistent: just after placing an order it can answer 404.',
+      description: 'The current state of an order, from the read model. Eventually consistent: just after placing an order it can answer 404. `stale: true` marks an order that waits behind an event the read model cannot read: this is its last good state.',
       tags: ['orders'],
       parameters: [idPath('The order')],
       responses: { '200': reply('The order summary', orderSummarySchema), '400': error('The id is not a uuid'), '404': notVisible },
@@ -152,7 +152,7 @@ const projectorPaths = {
   '/admin/read-models': {
     get: {
       summary: 'List the read models',
-      description: 'Each read model with its consumer group, whether it runs or halted, and how far behind the Stream it is. `caughtUp` is true when it has nothing left to read or acknowledge.',
+      description: 'Each read model with its consumer group, whether it runs or halted, and how far behind the Stream it is. `caughtUp` is true when it has nothing left to read or acknowledge. `blockedOrders` counts the orders that wait behind a dead letter in it.',
       tags: ['admin'],
       responses: { '200': reply('The read models', readModelsResponseSchema) },
     },
@@ -169,7 +169,7 @@ const projectorPaths = {
   '/orders/{id}/timeline': {
     get: {
       summary: 'Read the history of an order',
-      description: 'What happened to the order, who did it and when, oldest first.',
+      description: 'What happened to the order, who did it and when, oldest first. `stale: true` means later events are waiting behind one that cannot be read.',
       tags: ['orders'],
       parameters: [idPath('The order')],
       responses: { '200': reply('The Order history', orderTimelineSchema), '400': error('The id is not a uuid'), '404': notVisible },
@@ -259,7 +259,7 @@ const opsPaths = {
   '/dead-letters': {
     get: {
       summary: 'List dead letters',
-      description: 'Every message in a RabbitMQ *.dlq and every failed BullMQ job: id, routing key, attempts, failure reason, payload and replay count. Looking takes nothing off a queue. At most 500 per queue are shown.',
+      description: 'Every message in a RabbitMQ *.dlq, every failed BullMQ job and every Stream event a read model could not read (`orders.events.<group>.dlq`): id, routing key, attempts, failure reason, payload and replay count. Looking takes nothing off a queue. At most 500 per queue are shown.',
       tags: ['dead letters'],
       parameters: [queueQuery],
       responses: { '200': reply('The dead letters', deadLettersResponseSchema), '400': error('Invalid query'), '404': error('Unknown queue (`unknown_queue`)') },
@@ -300,7 +300,7 @@ const opsPaths = {
   '/stats': {
     get: {
       summary: 'Queue depths and failure counts',
-      description: 'Depth and consumers of every RabbitMQ work, retry and dead letter queue; waiting, active, delayed, completed and failed counts of the BullMQ queues; and how many dead letters there are in all.',
+      description: 'Depth and consumers of every RabbitMQ work, retry and dead letter queue; waiting, active, delayed, completed and failed counts of the BullMQ queues; backlog and dead letters of the Stream consumer groups; and how many dead letters there are in all.',
       tags: ['stats'],
       responses: { '200': reply('The stats', statsResponseSchema) },
     },

@@ -10,6 +10,7 @@ import {
   type StatsResponse,
 } from '@dop/contracts';
 import { deadLetterQueueName, retryQueueName, type ConfirmChannel, type GetMessage, type SystemTopology } from '@dop/messaging';
+import { countDeadLetters, deadLetterStoreName, groupBacklog, listDeadLetters, type GroupRef } from '@dop/streams';
 import { Queue, type ConnectionOptions } from 'bullmq';
 import type { Redis } from 'ioredis';
 
@@ -27,6 +28,8 @@ export interface OpsOptions {
   auditStream: string;
   topology: SystemTopology;
   jobQueues: JobQueueSpec[];
+  /** The Stream consumer groups whose Dead letters are shown. */
+  streamGroups?: GroupRef[];
   bullConnection: ConnectionOptions;
   bullPrefix?: string;
   /** The most DLQ messages looked at in one pass. */
@@ -53,7 +56,7 @@ const refusal = (count: number) => `already replayed ${count} times (the limit i
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
-function parseBody(content: Buffer): unknown {
+function parseBody(content: Buffer | string): unknown {
   try {
     return JSON.parse(content.toString());
   } catch {
@@ -69,11 +72,12 @@ function messageIdOf(msg: GetMessage, body: unknown): string {
   return inside ?? createHash('sha1').update(msg.content).digest('hex').slice(0, 16);
 }
 
-export function createOps({ channel: ch, redis, auditStream, topology, jobQueues, bullConnection, bullPrefix, scanLimit = 500 }: OpsOptions): Ops {
+export function createOps({ channel: ch, redis, auditStream, topology, jobQueues, streamGroups = [], bullConnection, bullPrefix, scanLimit = 500 }: OpsOptions): Ops {
   const workQueues = Object.values(topology.queues);
   const dlqs = workQueues.map(deadLetterQueueName);
   const retryTiers = topology.spec.retryDelaysMs.length;
   const queues = new Map(jobQueues.map((spec) => [spec.name, { spec, queue: new Queue(spec.name, { connection: bullConnection, ...(bullPrefix ? { prefix: bullPrefix } : {}) }) }]));
+  const groups = new Map(streamGroups.map((ref) => [deadLetterStoreName(ref), ref]));
   const replaysKey = `${bullPrefix ?? 'bull'}:replays`;
 
   // A DLQ is read by taking its messages without acknowledging them. Anything else reading it meanwhile
@@ -197,9 +201,26 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
     return { queue: name, id, outcome: 'replayed', replayCount: count + 1 };
   }
 
+  // --------------------------------------------------------------- Streams
+
+  async function streamLetters(name: string): Promise<DeadLetter[]> {
+    return (await listDeadLetters(redis, groups.get(name)!, scanLimit)).map((d) => ({
+      source: 'stream',
+      queue: name,
+      id: d.id,
+      routingKey: d.type,
+      attempts: d.attempts,
+      failureReason: d.failureReason,
+      failedAt: d.failedAt,
+      failedService: d.failedService,
+      replayCount: 0,
+      payload: parseBody(d.data),
+    }));
+  }
+
   // ------------------------------------------------------------------- API
 
-  const knows = (queue: string) => dlqs.includes(queue) || queues.has(queue);
+  const knows = (queue: string) => dlqs.includes(queue) || queues.has(queue) || groups.has(queue);
 
   return {
     knows,
@@ -216,6 +237,7 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
           }
         }
         for (const name of only === undefined ? [...queues.keys()] : queues.has(only) ? [only] : []) out.push(...(await failedJobs(name)));
+        for (const name of only === undefined ? [...groups.keys()] : groups.has(only) ? [only] : []) out.push(...(await streamLetters(name)));
         return out;
       });
     },
@@ -299,8 +321,12 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
           const c = await queue.getJobCounts('waiting', 'active', 'delayed', 'completed', 'failed');
           bullmq.push({ name, waiting: c.waiting ?? 0, active: c.active ?? 0, delayed: c.delayed ?? 0, completed: c.completed ?? 0, failed: c.failed ?? 0 });
         }
-        const deadLetters = rabbitmq.filter((q) => q.kind === 'dlq').reduce((n, q) => n + q.depth, 0) + bullmq.reduce((n, q) => n + q.failed, 0);
-        return { rabbitmq, bullmq, deadLetters };
+        const streams: NonNullable<StatsResponse['streams']> = [];
+        for (const ref of groups.values()) {
+          streams.push({ name: ref.stream, group: ref.group, ...(await groupBacklog(redis, ref.stream, ref.group)), deadLetters: await countDeadLetters(redis, ref) });
+        }
+        const deadLetters = rabbitmq.filter((q) => q.kind === 'dlq').reduce((n, q) => n + q.depth, 0) + bullmq.reduce((n, q) => n + q.failed, 0) + streams.reduce((n, s) => n + s.deadLetters, 0);
+        return { rabbitmq, bullmq, streams, deadLetters };
       });
     },
 

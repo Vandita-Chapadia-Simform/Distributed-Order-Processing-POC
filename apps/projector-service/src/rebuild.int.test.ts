@@ -154,10 +154,10 @@ describe('a rebuild that is interrupted', () => {
     await caughtUp(first);
     await first.stop();
 
-    // Redis refuses to destroy the group: the rebuild dies after its first step.
+    // Redis fails the transaction that rewinds the group: the rebuild dies after its first step.
     const flaky = new Proxy(rd.connect(), {
       get(target, key) {
-        if (key === 'xgroup') return (...args: unknown[]) => (args[0] === 'DESTROY' ? Promise.reject(new Error('redis went away')) : (target.xgroup as (...a: unknown[]) => unknown)(...args));
+        if (key === 'multi') return () => Object.assign(target.multi(), { exec: () => Promise.reject(new Error('redis went away')) });
         const value = target[key as keyof typeof target];
         return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
       },
@@ -185,7 +185,7 @@ describe('the admin API of the read models', () => {
     const app = await createTestApp(buildApp({ serviceName: 'projector-service', pool: db.pool, projectors: [projector] }));
     const res = await app.inject({ method: 'GET', url: '/admin/read-models' });
     expect(res.statusCode).toBe(200);
-    expect(readModelsResponseSchema.parse(res.json()).readModels).toEqual([{ name: 'summary', group: 'projector', state: 'running', reason: null, lag: 0, pending: 0, caughtUp: true }]);
+    expect(readModelsResponseSchema.parse(res.json()).readModels).toEqual([{ name: 'summary', group: 'projector', state: 'running', reason: null, lag: 0, pending: 0, caughtUp: true, blockedOrders: 0 }]);
     await app.close();
     await projector.stop();
   });

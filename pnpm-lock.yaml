@@ -175,6 +175,9 @@ importers:
       '@dop/messaging':
         specifier: workspace:*
         version: link:../../packages/messaging
+      '@dop/streams':
+        specifier: workspace:*
+        version: link:../../packages/streams
       '@nestjs/common':
         specifier: ^12.7.6
         version: 12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -525,6 +528,9 @@ importers:
 
   packages/streams:
     dependencies:
+      '@dop/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       ioredis:
         specifier: ^6.1.1
         version: 6.1.1
