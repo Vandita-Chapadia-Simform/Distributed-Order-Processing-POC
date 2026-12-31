@@ -89,12 +89,20 @@ A fact about an Order recorded in its history and fanned out to read-side consum
 _Avoid_: Notification, message
 
 **Dead letter**:
-A message or job that exhausted its retries, or was never processable, and is parked for an operator.
+A message, job or Domain event that one consumer exhausted its retries on, or could never process, parked for an operator. A Domain event that several consumers fail on is one Dead letter for each of them.
 _Avoid_: Failed message, poison (poison is one cause)
 
 **Replay** (of a Dead letter):
 An operator putting a Dead letter back into circulation after the cause is fixed.
 _Avoid_: Retry (retry is automatic)
+
+**Discard** (of a Dead letter):
+An operator giving a Dead letter up for good: it will not be processed by the consumer that failed on it.
+_Avoid_: Delete, skip
+
+**Blocked Order**:
+An Order that one consumer has stopped advancing, because one of its Domain events is a Dead letter there. The Order itself carries on, and so do other consumers and other Orders.
+_Avoid_: Parked order (a Dead letter is parked), held order, stuck order
 
 **Projection**:
 A read model built from Domain events to answer queries.
