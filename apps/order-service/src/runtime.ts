@@ -4,7 +4,7 @@ import { createRelay, type Publisher } from '@dop/outbox';
 import type { Redis } from 'ioredis';
 import type { Catalogue } from './domain/catalogue';
 import { seedCatalogue } from './domain/catalogue';
-import { createDeadlineHandler, createDeadlineQueue, schedulePublisher, startDeadlineWorker } from './deadline';
+import { createDeadlineHandler, createDeadlineQueue, paymentDeadline, reservationDeadline, schedulePublisher, startDeadlineWorker } from './deadline';
 import { createReplyHandler } from './replies';
 
 export interface OrderRuntimeOptions {
@@ -13,11 +13,13 @@ export interface OrderRuntimeOptions {
   topology: SystemTopology;
   /** Publishes outbox rows for the `stream` destination (the Redis Stream). */
   streamPublisher: Publisher;
-  /** Redis for the BullMQ deadline queue; it needs `maxRetriesPerRequest: null`. */
+  /** Redis for the BullMQ deadline queues; it needs `maxRetriesPerRequest: null`. */
   bullConnection: Redis;
   bullPrefix?: string;
   /** How long a payment may take to answer before its order expires. */
   paymentDeadlineMs?: number;
+  /** How long a stock reservation may take to be answered before its order expires. */
+  reservationDeadlineMs?: number;
   /** First delay between attempts of a failed deadline job; it doubles each time. */
   deadlineBackoffMs?: number;
   catalogue?: Catalogue;
@@ -31,7 +33,7 @@ export interface RunningOrderRuntime {
   stop(): Promise<void>;
 }
 
-/** Wire the background side: the outbox relay, the reply consumer and the Payment deadline worker. */
+/** Wire the background side: the outbox relay, the reply consumer and a worker per step deadline. */
 export async function startOrderRuntime({
   pool,
   rabbit,
@@ -40,6 +42,7 @@ export async function startOrderRuntime({
   bullConnection,
   bullPrefix,
   paymentDeadlineMs = 30_000,
+  reservationDeadlineMs = 60_000,
   deadlineBackoffMs,
   catalogue = seedCatalogue,
   relayPollMs = 200,
@@ -48,7 +51,18 @@ export async function startOrderRuntime({
 }: OrderRuntimeOptions): Promise<RunningOrderRuntime> {
   await declareTopology(rabbit.channel, topology.spec);
 
-  const deadlineQueue = createDeadlineQueue({ connection: bullConnection, prefix: bullPrefix });
+  const deadlines = [
+    { step: reservationDeadline, delayMs: reservationDeadlineMs },
+    { step: paymentDeadline, delayMs: paymentDeadlineMs },
+  ].map(({ step, delayMs }) => {
+    const queue = createDeadlineQueue({ step, connection: bullConnection, prefix: bullPrefix });
+    return { step, queue, publish: schedulePublisher(queue, { step, delayMs, backoffMs: deadlineBackoffMs }) };
+  });
+  const schedule: Publisher = async (row) => {
+    const deadline = deadlines.find(({ step }) => step.queue === row.routingKey);
+    if (!deadline) throw new Error(`No job queue "${row.routingKey}" to schedule on`);
+    await deadline.publish(row);
+  };
 
   // Exactly one relay per service: a second instance would break per-stream ordering.
   const relay = createRelay({
@@ -57,7 +71,7 @@ export async function startOrderRuntime({
     publishers: {
       stream: streamPublisher,
       rabbit: rabbitPublisher(rabbit.channel, topology.exchanges.commands),
-      schedule: schedulePublisher(deadlineQueue, { delayMs: paymentDeadlineMs, backoffMs: deadlineBackoffMs }),
+      schedule,
     },
     onError,
   });
@@ -73,19 +87,18 @@ export async function startOrderRuntime({
     handler: handleReply,
   });
 
-  const deadlineWorker = startDeadlineWorker({
-    connection: bullConnection,
-    prefix: bullPrefix,
-    handler: createDeadlineHandler({ pool, catalogue }),
+  const deadlineWorkers = deadlines.map(({ step }) => {
+    const worker = startDeadlineWorker({ step, connection: bullConnection, prefix: bullPrefix, handler: createDeadlineHandler({ step, pool, catalogue }) });
+    worker.on('error', (err) => onError?.(err));
+    return worker;
   });
-  deadlineWorker.on('error', (err) => onError?.(err));
 
   return {
     async stop() {
-      await deadlineWorker.close();
+      await Promise.all(deadlineWorkers.map((worker) => worker.close()));
       await consumer.stop();
       await relay.stop();
-      await deadlineQueue.close();
+      await Promise.all(deadlines.map(({ queue }) => queue.close()));
       await rabbit.close();
     },
   };

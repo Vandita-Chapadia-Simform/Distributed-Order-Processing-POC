@@ -30,6 +30,7 @@ let bull: Redis;
 let app: TestApp;
 let sendEmail: Queue;
 let deadline: Queue;
+let reservation: Queue;
 
 beforeAll(async () => {
   rabbit = await connectRabbit(testUrls.rabbit);
@@ -38,6 +39,7 @@ beforeAll(async () => {
   bull = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
   sendEmail = new Queue('send-email', { connection: bull, prefix: bullPrefix });
   deadline = new Queue('payment-deadline', { connection: bull, prefix: bullPrefix });
+  reservation = new Queue('reservation-deadline', { connection: bull, prefix: bullPrefix });
   ops = createOps({
     channel: rabbit.channel,
     redis: rd.redis,
@@ -45,6 +47,7 @@ beforeAll(async () => {
     topology: topo,
     jobQueues: [
       { name: 'payment-deadline', service: 'order-service' },
+      { name: 'reservation-deadline', service: 'order-service' },
       { name: 'send-email', service: 'notification-service' },
     ],
     bullConnection: bull,
@@ -57,6 +60,8 @@ afterAll(async () => {
   await ops.close();
   await sendEmail.obliterate({ force: true });
   await deadline.obliterate({ force: true });
+  await reservation.obliterate({ force: true });
+  await reservation.close();
   await sendEmail.close();
   await deadline.close();
   await deleteTopology(rabbit.channel, topo.spec);
@@ -294,25 +299,27 @@ describe('replaying a RabbitMQ dead letter', () => {
 // ------------------------------------------------------------- BullMQ jobs
 
 describe('failed BullMQ jobs', () => {
-  it('are retried through BullMQ, and run again by the queue worker', async () => {
+  it.each(['payment-deadline', 'reservation-deadline'])('are retried through BullMQ, and run again by the queue worker: %s', async (name) => {
+    const queue = name === 'payment-deadline' ? deadline : reservation;
     const jobId = randomUUID();
     const data = { orderId: randomUUID() };
-    await failedJob(deadline, 'payment-deadline', data, jobId);
+    await failedJob(queue, name, data, jobId);
+    expect(find(await list(), jobId)).toMatchObject({ source: 'bullmq', queue: name, failedService: 'order-service' });
 
     const handled: string[] = [];
     const worker = new Worker(
-      'payment-deadline',
+      name,
       async (job) => {
         handled.push(job.id as string);
       },
       { connection: bull, prefix: bullPrefix },
     );
     try {
-      const res = await replay('payment-deadline', jobId);
+      const res = await replay(name, jobId);
       expect(res.statusCode).toBe(200);
-      expect(replayResponseSchema.parse(res.json()).results[0]).toMatchObject({ queue: 'payment-deadline', id: jobId, outcome: 'replayed', replayCount: 1 });
+      expect(replayResponseSchema.parse(res.json()).results[0]).toMatchObject({ queue: name, id: jobId, outcome: 'replayed', replayCount: 1 });
       await waitFor(async () => handled.includes(jobId));
-      await waitFor(async () => (await (await deadline.getJob(jobId))?.isCompleted()) === true);
+      await waitFor(async () => (await (await queue.getJob(jobId))?.isCompleted()) === true);
       expect(find(await list(), jobId)).toBeUndefined();
     } finally {
       await worker.close();
@@ -426,7 +433,7 @@ describe('stats', () => {
     expect(stats.rabbitmq.find((q) => q.name === topo.queues.inventoryCommands)).toMatchObject({ kind: 'work', depth: 0 });
     for (const tier of [1, 2, 3]) expect(stats.rabbitmq.find((q) => q.name === retryQueueName(topo.queues.inventoryCommands, tier))).toMatchObject({ kind: 'retry' });
     expect(stats.rabbitmq).toHaveLength(3 * (1 + 3 + 1)); // three work queues, each with 3 retry tiers and a DLQ
-    expect(stats.bullmq.map((q) => q.name).sort()).toEqual(['payment-deadline', 'send-email']);
+    expect(stats.bullmq.map((q) => q.name).sort()).toEqual(['payment-deadline', 'reservation-deadline', 'send-email']);
     expect(stats.bullmq.find((q) => q.name === 'send-email')!.failed).toBe(before.bullmq.find((q) => q.name === 'send-email')!.failed + 1);
     expect(stats.deadLetters).toBe(before.deadLetters + 2);
 

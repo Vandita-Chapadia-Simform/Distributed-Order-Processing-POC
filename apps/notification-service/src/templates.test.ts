@@ -43,7 +43,13 @@ describe('renderEmail', () => {
   it('tells the customer an unpaid order expired', () => {
     const mail = renderEmail(job('order-expired', { reason: 'payment_timeout' }));
     expect(mail.subject).toBe(`Order ${orderId.slice(0, 8)} expired`);
-    expect(mail.text).toContain('payment_timeout');
+    expect(mail.text).toBe(`Your order ${orderId} expired before payment arrived (payment_timeout). Your items were released.`);
+  });
+
+  it('tells the customer an order expired because its items were not reserved in time, without mentioning a payment that never was', () => {
+    const mail = renderEmail(job('order-expired', { reason: 'reservation_timeout' }));
+    expect(mail.subject).toBe(`Order ${orderId.slice(0, 8)} expired`);
+    expect(mail.text).toBe(`Your order ${orderId} expired because we could not reserve your items in time. Nothing was charged.`);
   });
 
   it('tells the customer an order is cancelled and why', () => {

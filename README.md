@@ -13,7 +13,7 @@ Asynchronous order processing across small services, demonstrating RabbitMQ, Bul
 | Event store and read models | PostgreSQL 17 with plain `pg` and SQL migrations | the event-sourced Order aggregate, outbox, inbox, projections; one database and role per service |
 | Commands and replies | RabbitMQ 4 with `amqplib` | topic exchanges, TTL retry queues, dead letter queues |
 | Domain event fan-out | Redis 7 Streams (AOF on) with `ioredis` | consumer groups for the projector, `analytics` and notifications; replayable, never trimmed |
-| Background jobs | BullMQ 6 on Redis | `payment-deadline` and `send-email` jobs with attempts and backoff |
+| Background jobs | BullMQ 6 on Redis | `payment-deadline`, `reservation-deadline` and `send-email` jobs with attempts and backoff |
 | Email | nodemailer, Mailpit (SMTP 1025, UI 8025) | the mock mail provider |
 | Patterns | Event Sourcing, CQRS, transactional outbox, idempotent inbox, saga (orchestrated), retry and dead letter policy | see `docs/design/design.md` |
 | Testing | Vitest 5, integration tests against the real Compose infrastructure, end-to-end tests over HTTP | see Checks and Demo |

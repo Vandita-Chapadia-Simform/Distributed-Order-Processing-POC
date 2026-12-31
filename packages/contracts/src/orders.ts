@@ -76,6 +76,13 @@ export type PaymentTimedOutEvent = z.infer<typeof paymentTimedOutEventSchema>;
 export const orderExpiredEventSchema = eventSchema('OrderExpired', z.object({ reason: z.string().min(1) }));
 export type OrderExpiredEvent = z.infer<typeof orderExpiredEventSchema>;
 
+export const reservationTimedOutEventSchema = eventSchema('ReservationTimedOut', z.object({ deadlineAt: z.iso.datetime() }));
+export type ReservationTimedOutEvent = z.infer<typeof reservationTimedOutEventSchema>;
+
+/** Stock was reserved after the Order had ended: a Late reservation, to be released. */
+export const lateReservationIgnoredEventSchema = eventSchema('LateReservationIgnored', z.object({ reservationId: z.uuid() }));
+export type LateReservationIgnoredEvent = z.infer<typeof lateReservationIgnoredEventSchema>;
+
 export const latePaymentIgnoredEventSchema = eventSchema('LatePaymentIgnored', z.object({ paymentId: z.uuid() }));
 export type LatePaymentIgnoredEvent = z.infer<typeof latePaymentIgnoredEventSchema>;
 
@@ -106,8 +113,14 @@ export type CancelOrderResponse = z.infer<typeof cancelOrderResponseSchema>;
 /** The BullMQ queue of Payment deadline jobs, and the job each Order gets once its charge is sent. */
 export const PAYMENT_DEADLINE_QUEUE = 'payment-deadline';
 export const paymentDeadlineJobId = (orderId: string) => `deadline-${orderId}`;
-export const paymentDeadlineJobSchema = z.object({ orderId: z.uuid() });
-export type PaymentDeadlineJob = z.infer<typeof paymentDeadlineJobSchema>;
+
+/** The BullMQ queue of Reservation deadline jobs, and the job each Order gets when it is placed. */
+export const RESERVATION_DEADLINE_QUEUE = 'reservation-deadline';
+export const reservationDeadlineJobId = (orderId: string) => `reservation-deadline-${orderId}`;
+
+/** The job of either deadline. */
+export const deadlineJobSchema = z.object({ orderId: z.uuid() });
+export type DeadlineJob = z.infer<typeof deadlineJobSchema>;
 
 // ---- query side: read model ----
 

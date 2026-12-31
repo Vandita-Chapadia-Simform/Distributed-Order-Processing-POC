@@ -6,6 +6,8 @@ import { buildApp } from './app';
 import {
   cancellationRequested,
   latePaymentIgnored,
+  lateReservationIgnored,
+  reservationTimedOut,
   orderConfirmed,
   orderCancelled,
   orderExpired,
@@ -174,6 +176,18 @@ describe('GET /orders/:id/timeline', () => {
       [7, 'PaymentRefunded'],
     ]);
     expect(entries[2]).toMatchObject({ actor: { id: 'payment-deadline' } });
+  });
+
+  it('shows an order whose stock was never reserved as Expired, and keeps it through a Late reservation and its release', async () => {
+    const placed = orderPlaced();
+    const id = placed.streamId;
+    const history = [placed, reservationTimedOut(id, 2), orderExpired(id, 3), lateReservationIgnored(id, 4), stockReleased(id, 5)];
+    for (const event of history) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await get(id)).json().version === 5);
+    expect((await get(id)).json().status).toBe('Expired');
+    const { entries } = orderTimelineSchema.parse((await timeline(id)).json());
+    expect(entries.map((e) => e.type)).toEqual(['OrderPlaced', 'ReservationTimedOut', 'OrderExpired', 'LateReservationIgnored', 'StockReleased']);
+    expect(entries[1]).toMatchObject({ actor: { id: 'reservation-deadline' }, payload: { deadlineAt: '2026-12-13T10:01:00.000Z' } });
   });
 
   it('shows a cancelled order as Cancelling until it is done, then Cancelled, with who asked on the timeline', async () => {

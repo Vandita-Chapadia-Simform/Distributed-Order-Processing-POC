@@ -29,7 +29,7 @@ wait_parked() { # id replayCount
 }
 
 cmd GET /stats --name "stats report queue depths and failure counts" --status 200 \
-  --jq '(.rabbitmq | length) >= 15 and (.bullmq | map(.name) | sort) == ["payment-deadline","send-email"] and (.deadLetters | type) == "number"'
+  --jq '(.rabbitmq | length) >= 15 and (.bullmq | map(.name) | sort) == ["payment-deadline","reservation-deadline","send-email"] and (.deadLetters | type) == "number"'
 cmd GET /dead-letters --name "dead letters can be listed" --status 200 --jq '.deadLetters | type == "array"'
 cmd GET "/dead-letters?queue=no.such.queue" --name "an unknown queue is 404" --status 404
 

@@ -26,6 +26,8 @@ const config = loadConfig(
     OUTBOX_POLL_MS: z.coerce.number().int().positive().default(200),
     /** How long a payment may take to answer before its order expires. */
     PAYMENT_DEADLINE_MS: z.coerce.number().int().positive().default(30_000),
+    /** How long a stock reservation may take to be answered. Longer than the retry tiers together (42 s), so a retry can still save the order. */
+    RESERVATION_DEADLINE_MS: z.coerce.number().int().positive().default(60_000),
   }),
 );
 
@@ -51,6 +53,7 @@ const runtime = await startOrderRuntime({
     publishEvent(redis, ORDER_EVENTS_STREAM, row.message as Parameters<typeof publishEvent>[2]).then(() => undefined),
   bullConnection,
   paymentDeadlineMs: config.PAYMENT_DEADLINE_MS,
+  reservationDeadlineMs: config.RESERVATION_DEADLINE_MS,
   relayPollMs: config.OUTBOX_POLL_MS,
   onError: (err) => console.error('order runtime error:', err),
   onLost: exitOnLostBroker,

@@ -1,5 +1,5 @@
 import type { SimulationMode } from '@dop/contracts';
-import { awaitedBeforeCancel, compensationDue, evolve, refundPending, refundTarget, type OrderEvent, type OrderState } from './order';
+import { awaitedBeforeCancel, compensationDue, evolve, lateReleasePending, refundPending, refundTarget, type OrderEvent, type OrderState } from './order';
 
 /** Commands the saga sends to other services. */
 export interface ReserveStockCommand {
@@ -80,6 +80,7 @@ function commandFor(state: OrderState | null): OrderSagaCommand | null {
       if (!state.stockReleased) return { type: 'ReleaseStock', reservationId: reservationOf(state) };
       return refundCommand(state);
     case 'Expired':
+      return lateReleasePending(state) ? { type: 'ReleaseStock', reservationId: reservationOf(state) } : refundCommand(state);
     case 'Cancelled':
       return refundCommand(state);
     case 'Cancelling':

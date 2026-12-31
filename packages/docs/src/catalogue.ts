@@ -251,7 +251,7 @@ const notificationPaths = {
 };
 
 const itemPath = [
-  { name: 'queue', in: 'path', required: true, description: 'The DLQ (for example inventory.commands.dlq) or BullMQ queue (payment-deadline, send-email) the dead letter is in', schema: { type: 'string' } },
+  { name: 'queue', in: 'path', required: true, description: 'The DLQ (for example inventory.commands.dlq) or BullMQ queue (payment-deadline, reservation-deadline, send-email) the dead letter is in', schema: { type: 'string' } },
   { name: 'id', in: 'path', required: true, description: 'The id from the listing: a message id, or a BullMQ job id', schema: { type: 'string' } },
 ];
 

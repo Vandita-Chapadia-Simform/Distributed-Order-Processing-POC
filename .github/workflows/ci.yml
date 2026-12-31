@@ -35,6 +35,7 @@ jobs:
         env:
           RETRY_DELAYS_MS: 200,400,800 # short tiers so the flaky-payment order confirms quickly
           PAYMENT_DEADLINE_MS: 6000 # short deadline and late reply, so the timeout orders finish quickly
+          RESERVATION_DEADLINE_MS: 15000 # not shorter: inventory-service handles one command at a time, and COMMIT_DELAY_MS holds each commit
           TIMEOUT_REPLY_MS: 12000
           COMMIT_DELAY_MS: 2000 # holds an order in Paid, so the cancel-after-paid scenarios are not a race
           EMAIL_BACKOFF_MS: 200 # short retry delays for a failed send, so the mail-provider-down scenario finishes quickly

@@ -19,6 +19,8 @@ export interface OrderState {
   lines: OrderLine[];
   simulate: SimulationMode;
   reservationId: string | null;
+  /** The Reservation was given up on at its deadline; one that is answered after that is a Late reservation. */
+  reservationTimedOut: boolean;
   paymentId: string | null;
   /** A payment that succeeded after the order stopped waiting for it, until it is refunded. */
   latePaymentId: string | null;
@@ -71,6 +73,14 @@ export interface PaymentTimedOut {
   type: 'PaymentTimedOut';
   payload: { deadlineAt: string };
 }
+export interface ReservationTimedOut {
+  type: 'ReservationTimedOut';
+  payload: { deadlineAt: string };
+}
+export interface LateReservationIgnored {
+  type: 'LateReservationIgnored';
+  payload: { reservationId: string };
+}
 export interface OrderExpired {
   type: 'OrderExpired';
   payload: { reason: string };
@@ -101,6 +111,8 @@ export type OrderEvent =
   | PaymentFailed
   | StockReleased
   | PaymentTimedOut
+  | ReservationTimedOut
+  | LateReservationIgnored
   | OrderExpired
   | LatePaymentIgnored
   | PaymentRefunded
@@ -152,6 +164,11 @@ export interface RecordPaymentTimedOut {
   type: 'RecordPaymentTimedOut';
   deadlineAt: string;
 }
+/** The Reservation deadline fired: the stock reservation was not answered in time. */
+export interface RecordReservationTimedOut {
+  type: 'RecordReservationTimedOut';
+  deadlineAt: string;
+}
 /** The payment reply "refunded", as a command on the aggregate. */
 export interface RecordPaymentRefunded {
   type: 'RecordPaymentRefunded';
@@ -171,6 +188,7 @@ export type OrderCommand =
   | RecordPaymentDeclined
   | RecordStockReleased
   | RecordPaymentTimedOut
+  | RecordReservationTimedOut
   | RecordPaymentRefunded
   | RequestCancellation;
 
@@ -215,7 +233,7 @@ function placeOrder(state: OrderState | null, command: PlaceOrder, catalogue: Ca
   ];
 }
 
-const orderExpiredEvent: OrderEvent = { type: 'OrderExpired', payload: { reason: 'payment_timeout' } };
+const orderExpiredEvent = (reason: 'payment_timeout' | 'reservation_timeout'): OrderEvent => ({ type: 'OrderExpired', payload: { reason } });
 
 /** The order is no longer waiting for its payment: Expiring, Expired, Cancelling or Cancelled. */
 const stoppedWaiting = (state: OrderState) =>
@@ -223,6 +241,9 @@ const stoppedWaiting = (state: OrderState) =>
 
 /** A late payment was recorded and its refund is not done yet. */
 export const refundPending = (state: OrderState) => state.latePaymentId !== null && !state.refunded;
+
+/** A Late reservation was recorded and its stock is not released yet. */
+export const lateReleasePending = (state: OrderState) => state.reservationTimedOut && state.reservationId !== null && !state.stockReleased;
 
 const CANCELLABLE: readonly string[] = ['Placed', 'StockReserved', 'Paid'];
 const isCancellable = (status: OrderState['status']): status is CancellableStatus => CANCELLABLE.includes(status);
@@ -297,7 +318,10 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
       if (state.status === 'Placed' || awaited === 'ReserveStock') {
         return [{ type: 'StockReserved', payload: { reservationId: command.reservationId } }];
       }
-      return [];
+      // The order ended without waiting for this: a Late reservation, to be released.
+      return state.reservationTimedOut && !state.reservationId
+        ? [{ type: 'LateReservationIgnored', payload: { reservationId: command.reservationId } }]
+        : [];
     case 'RecordOutOfStock':
       if (state.status === 'Placed') {
         return [{ type: 'OrderRejected', payload: { reason: 'out_of_stock', missingLines: command.missingLines } }];
@@ -326,14 +350,19 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
         : [];
     case 'RecordStockReleased': {
       const release: OrderEvent = { type: 'StockReleased', payload: { reservationId: command.reservationId } };
-      if (state.status === 'ReleasingStock') return [release];
+      if (state.status === 'ReleasingStock' || lateReleasePending(state)) return [release];
       if (cancelling) return awaited === null && compensationDue(state) === 'ReleaseStock' ? [release] : [];
       if (state.status !== 'Expiring' || state.stockReleased) return [];
-      return refundPending(state) ? [release] : [release, orderExpiredEvent];
+      return refundPending(state) ? [release] : [release, orderExpiredEvent('payment_timeout')];
     }
     case 'RecordPaymentTimedOut':
       return state.status === 'StockReserved' || awaited === 'ChargePayment'
         ? [{ type: 'PaymentTimedOut', payload: { deadlineAt: command.deadlineAt } }]
+        : [];
+    case 'RecordReservationTimedOut':
+      // Nothing is reserved as far as this order knows, so there is nothing to wait for: it ends now.
+      return state.status === 'Placed'
+        ? [{ type: 'ReservationTimedOut', payload: { deadlineAt: command.deadlineAt } }, orderExpiredEvent('reservation_timeout')]
         : [];
     case 'RecordPaymentRefunded': {
       const refund: OrderEvent = { type: 'PaymentRefunded', payload: { paymentId: command.paymentId } };
@@ -341,7 +370,7 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
         return awaited === null && compensationDue(state) === 'RefundPayment' && refundTarget(state) === command.paymentId ? [refund] : [];
       }
       if (!stoppedWaiting(state) || !refundPending(state) || state.latePaymentId !== command.paymentId) return [];
-      return state.status === 'Expiring' && state.stockReleased ? [refund, orderExpiredEvent] : [refund];
+      return state.status === 'Expiring' && state.stockReleased ? [refund, orderExpiredEvent('payment_timeout')] : [refund];
     }
   }
 }
@@ -362,6 +391,7 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
         lines: event.payload.lines,
         simulate: event.payload.simulate,
         reservationId: null,
+        reservationTimedOut: false,
         paymentId: null,
         latePaymentId: null,
         refunded: false,
@@ -390,6 +420,10 @@ export function evolve(state: OrderState | null, event: OrderEvent, orderId: str
       return { ...state!, status: state!.status === 'ReleasingStock' ? 'PaymentFailed' : state!.status, stockReleased: true, version };
     case 'PaymentTimedOut':
       return { ...state!, status: stay(state!, 'Expiring'), chargeSettled: true, version };
+    case 'ReservationTimedOut':
+      return { ...state!, reservationTimedOut: true, version };
+    case 'LateReservationIgnored':
+      return { ...state!, reservationId: event.payload.reservationId, version };
     case 'CancellationRequested':
       return { ...state!, status: 'Cancelling', cancelledFrom: event.payload.fromState, cancelReason: event.payload.reason, version };
     case 'OrderCancelled':
