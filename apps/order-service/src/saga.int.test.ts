@@ -6,10 +6,13 @@ import {
   paymentDeadlineJobId,
   paymentTimedOutEventSchema,
   latePaymentIgnoredEventSchema,
+  lateReservationIgnoredEventSchema,
   orderRejectedEventSchema,
   paymentRoutingKeys,
   paymentFailedEventSchema,
   paymentSucceededEventSchema,
+  reservationDeadlineJobId,
+  reservationTimedOutEventSchema,
   routingKeys,
   stockCommittedEventSchema,
   stockReleasedEventSchema,
@@ -33,7 +36,7 @@ import { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCancelOrder } from './cancel-order';
-import { createDeadlineHandler, createDeadlineQueue } from './deadline';
+import { createDeadlineHandler, createDeadlineQueue, reservationDeadline } from './deadline';
 import { seedCatalogue } from './domain/catalogue';
 import { ConcurrencyError, readStream } from './eventstore';
 import { orderMigrations } from './migrations';
@@ -46,9 +49,11 @@ let rabbit: Rabbit;
 let runtime: RunningOrderRuntime;
 let bullConnection: Redis;
 let deadlineQueue: Queue;
+let reservationQueue: Queue;
 const bullPrefix = `bull.${randomUUID().slice(0, 8)}`;
 /** Far longer than any test, so a deadline only fires when a test fires it by hand. */
 const PAYMENT_DEADLINE_MS = 3_600_000;
+const RESERVATION_DEADLINE_MS = 7_200_000;
 const topo = systemTopology({ prefix: testPrefix(), retryDelaysMs: [30, 60, 90] });
 const placeOrder = () => createPlaceOrder({ pool: db.pool, catalogue: seedCatalogue });
 
@@ -68,6 +73,7 @@ beforeAll(async () => {
   }
   bullConnection = new Redis(testUrls.redis, { maxRetriesPerRequest: null });
   deadlineQueue = createDeadlineQueue({ connection: bullConnection, prefix: bullPrefix });
+  reservationQueue = createDeadlineQueue({ step: reservationDeadline, connection: bullConnection, prefix: bullPrefix });
   runtime = await startOrderRuntime({
     pool: db.pool,
     rabbit: await connectRabbit(testUrls.rabbit),
@@ -76,6 +82,7 @@ beforeAll(async () => {
     bullConnection,
     bullPrefix,
     paymentDeadlineMs: PAYMENT_DEADLINE_MS,
+    reservationDeadlineMs: RESERVATION_DEADLINE_MS,
     relayPollMs: 20,
   });
 });
@@ -83,6 +90,8 @@ afterAll(async () => {
   await runtime.stop();
   await deadlineQueue.obliterate({ force: true });
   await deadlineQueue.close();
+  await reservationQueue.obliterate({ force: true });
+  await reservationQueue.close();
   bullConnection.disconnect();
   await deleteTopology(rabbit.channel, topo.spec);
   await rabbit.close();
@@ -166,6 +175,12 @@ const DEADLINE_AT = '2026-12-13T10:00:30.000Z';
 /** What the deadline worker does when the deadline job of an order fires. */
 const fireDeadline = (orderId: string) =>
   createDeadlineHandler({ pool: db.pool, catalogue: seedCatalogue })({ orderId }, { deadlineAt: DEADLINE_AT, jobId: paymentDeadlineJobId(orderId) });
+/** The same for the Reservation deadline. */
+const fireReservationDeadline = (orderId: string) =>
+  createDeadlineHandler({ step: reservationDeadline, pool: db.pool, catalogue: seedCatalogue })(
+    { orderId },
+    { deadlineAt: DEADLINE_AT, jobId: reservationDeadlineJobId(orderId) },
+  );
 const history = async (orderId: string) => (await readStream(db.pool, orderId)).map((e) => e.type);
 const reaches = (orderId: string, type: string) => waitFor(async () => (await history(orderId)).includes(type));
 
@@ -204,10 +219,10 @@ describe('placing an order sends the reserve command', () => {
     });
   });
 
-  it('writes the command in the same transaction as the event: both rows exist, command after the event', async () => {
+  it('writes the command and its deadline in the same transaction as the event: all rows exist, after the event', async () => {
     const orderId = await place();
     const rows = (await db.pool.query("SELECT destination, routing_key FROM outbox WHERE message->>'streamId' = $1 OR message->>'orderId' = $1 ORDER BY id", [orderId])).rows;
-    expect(rows.map((r) => `${r.destination}:${r.routing_key}`)).toEqual(['stream:orders.events', 'rabbit:inventory.reserve']);
+    expect(rows.map((r) => `${r.destination}:${r.routing_key}`)).toEqual(['stream:orders.events', 'rabbit:inventory.reserve', 'schedule:reservation-deadline']);
   });
 });
 
@@ -399,6 +414,7 @@ describe('sending the charge schedules the Payment deadline', () => {
     const rows = (await db.pool.query("SELECT destination, routing_key FROM outbox WHERE message->>'orderId' = $1 ORDER BY id", [orderId])).rows;
     expect(rows.map((r) => `${r.destination}:${r.routing_key}`)).toEqual([
       'rabbit:inventory.reserve',
+      'schedule:reservation-deadline',
       'rabbit:payment.charge',
       'schedule:payment-deadline',
     ]);
@@ -420,10 +436,106 @@ describe('sending the charge schedules the Payment deadline', () => {
     expect(jobs).toHaveLength(1);
   });
 
-  it('schedules no deadline before the charge is sent', async () => {
+  it('schedules no Payment deadline before the charge is sent', async () => {
     const orderId = await place();
     await settled();
     expect(await deadlineQueue.getJob(paymentDeadlineJobId(orderId))).toBeUndefined();
+  });
+});
+
+describe('placing an order schedules its Reservation deadline', () => {
+  it('as one delayed job, however often it is published', async () => {
+    const orderId = await place();
+    const job = await waitFor(async () => reservationQueue.getJob(reservationDeadlineJobId(orderId)));
+    expect(job.data).toEqual({ orderId });
+    expect(job.opts).toMatchObject({ delay: RESERVATION_DEADLINE_MS, attempts: 3, backoff: { type: 'exponential' } });
+
+    await db.pool.query("INSERT INTO outbox (destination, routing_key, message) VALUES ('schedule', 'reservation-deadline', $1)", [JSON.stringify({ orderId })]);
+    await settled();
+    expect((await reservationQueue.getJobs(['delayed'])).filter((j) => j.data.orderId === orderId)).toHaveLength(1);
+  });
+});
+
+describe('Reservation deadline fires', () => {
+  it('expires an order still waiting for its stock, recording the timeout and the end together, and sends nothing', async () => {
+    const orderId = await place();
+    await commandsFor(orderId);
+    await fireReservationDeadline(orderId);
+    await fireReservationDeadline(orderId); // a second time changes nothing
+    await settled();
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => e.type)).toEqual(['OrderPlaced', 'ReservationTimedOut', 'OrderExpired']);
+    expect(reservationTimedOutEventSchema.parse(events[1])).toMatchObject({
+      causationId: reservationDeadlineJobId(orderId),
+      actor: { kind: 'system', id: 'reservation-deadline' },
+      payload: { deadlineAt: DEADLINE_AT },
+    });
+    expect(orderExpiredEventSchema.parse(events[2]).payload).toEqual({ reason: 'reservation_timeout' });
+    expect(typesSent(orderId)).toEqual(['ReserveStock']);
+  });
+
+  it('releases a Late reservation once, however often the replies arrive, and the order stays expired', async () => {
+    const orderId = await place();
+    await fireReservationDeadline(orderId);
+    const late = reserved(orderId);
+    await sendReply(late);
+    await sendReply(late);
+    await sendReply(reserved(orderId));
+    const [, release] = await commandsFor(orderId, 2);
+    expect(release).toMatchObject({ type: 'ReleaseStock', key: routingKeys.releaseStock, causationId: late.messageId, payload: { reservationId: RESERVATION } });
+    await sendReply(released(orderId));
+    await sendReply(released(orderId));
+    await reaches(orderId, 'StockReleased');
+    await settled();
+    const events = await readStream(db.pool, orderId);
+    expect(events.map((e) => e.type)).toEqual(['OrderPlaced', 'ReservationTimedOut', 'OrderExpired', 'LateReservationIgnored', 'StockReleased']);
+    expect(lateReservationIgnoredEventSchema.parse(events[3]).payload).toEqual({ reservationId: RESERVATION });
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ReleaseStock']);
+  });
+
+  it('records nothing for a late out-of-stock answer', async () => {
+    const orderId = await place();
+    await fireReservationDeadline(orderId);
+    await sendReply(outOfStock(orderId));
+    await settled();
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'ReservationTimedOut', 'OrderExpired']);
+  });
+
+  it('does nothing for an order that moved on, or that it does not know', async () => {
+    const waiting = await orderAt('reserved');
+    const confirmed = await orderAt('confirmed');
+    const before = await Promise.all([waiting, confirmed].map(history));
+    for (const id of [waiting, confirmed]) await fireReservationDeadline(id);
+    await settled();
+    expect(await Promise.all([waiting, confirmed].map(history))).toEqual(before);
+    await expect(fireReservationDeadline(randomUUID())).resolves.toBeUndefined();
+  });
+
+  it('together with the reserved reply: the order carries on, or it expires and the stock is released once', async () => {
+    const orders = await Promise.all(Array.from({ length: 12 }, () => place()));
+    await Promise.all(orders.map((id) => commandsFor(id)));
+    const fireWithRetry = async (id: string) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await fireReservationDeadline(id);
+        } catch (err) {
+          if (!(err instanceof ConcurrencyError) || attempt >= 3) throw err; // BullMQ runs the next attempt
+        }
+      }
+    };
+    await Promise.all(orders.flatMap((id) => [fireWithRetry(id), sendReply(reserved(id))]));
+    for (const id of orders) await commandsFor(id, 2);
+    await settled();
+    for (const id of orders) {
+      const types = await history(id);
+      if (types.includes('StockReserved')) {
+        expect(types).toEqual(['OrderPlaced', 'StockReserved']);
+        expect(typesSent(id)).toEqual(['ReserveStock', 'ChargePayment']);
+      } else {
+        expect(types).toEqual(['OrderPlaced', 'ReservationTimedOut', 'OrderExpired', 'LateReservationIgnored']);
+        expect(typesSent(id)).toEqual(['ReserveStock', 'ReleaseStock']);
+      }
+    }
   });
 });
 

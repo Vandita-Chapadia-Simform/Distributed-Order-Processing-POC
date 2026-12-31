@@ -46,7 +46,10 @@ export function renderEmail({ template, orderId, params }: SendEmailJob): Email 
     case 'order-expired':
       return {
         subject: `Order ${ref} expired`,
-        text: `Your order ${orderId} expired before payment arrived (${reason}). Your items were released.`,
+        text:
+          reason === 'reservation_timeout'
+            ? `Your order ${orderId} expired because we could not reserve your items in time. Nothing was charged.`
+            : `Your order ${orderId} expired before payment arrived (${reason}). Your items were released.`,
       };
     case 'order-cancelled':
       return {

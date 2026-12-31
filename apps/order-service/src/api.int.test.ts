@@ -312,7 +312,8 @@ describe('outbox relay to the Redis Stream', () => {
     const relay = createRelay({
       pool: db.pool,
       publishers: {
-        rabbit: async () => undefined, // commands are covered in saga.int.test.ts
+        rabbit: async () => undefined, // commands and deadlines are covered in saga.int.test.ts
+        schedule: async () => undefined,
         stream: async (row) => {
           if (failNext) {
             failNext = false;

@@ -296,3 +296,21 @@ describe('saga: a cancel racing a reply', () => {
     }
   });
 });
+
+describe('saga: the Reservation deadline', () => {
+  const unanswered: OrderCommand = { type: 'RecordReservationTimedOut', deadlineAt: '2026-12-13T10:01:00.000Z' };
+
+  it('sends nothing at the deadline, one release for a Late reservation, and nothing for repeats', () => {
+    const { sent, state } = run(place, unanswered, reserved, reserved, released, released);
+    expect(sent).toEqual([
+      [{ type: 'ReserveStock', lines: expect.any(Array) }],
+      [], // the deadline: nothing is reserved yet, so there is nothing to release
+      [{ type: 'ReleaseStock', reservationId: RESERVATION }],
+      [],
+      [],
+      [],
+    ]);
+    expect(state).toMatchObject({ status: 'Expired' });
+    expect(outstandingCommand(state)).toBeNull();
+  });
+});

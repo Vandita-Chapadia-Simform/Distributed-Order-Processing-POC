@@ -113,7 +113,7 @@ describe('emails for order events', () => {
     expect(body.Text).toContain('$59.98');
   });
 
-  it.each(['StockReserved', 'PaymentSucceeded', 'StockCommitted', 'PaymentRefunded', 'LatePaymentIgnored', 'CancellationRequested'])(
+  it.each(['StockReserved', 'PaymentSucceeded', 'StockCommitted', 'PaymentRefunded', 'LatePaymentIgnored', 'ReservationTimedOut', 'LateReservationIgnored', 'StockReleased', 'CancellationRequested'])(
     'sends nothing for %s',
     async (type) => {
       const { orderId } = await placeOrder();

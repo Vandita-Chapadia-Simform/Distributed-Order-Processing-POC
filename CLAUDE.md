@@ -19,7 +19,7 @@ Node.js 22, TypeScript 6 (`tsx`), pnpm 10 workspaces (`apps/*`, `packages/*`, `e
 ## Architecture rules
 
 - `apps/*` are services, `packages/*` shared code. Apps never import each other and packages never import apps (`pnpm boundaries`). Each service owns its database and role; no cross-service reads.
-- Transports: RabbitMQ for commands and replies (retry tiers `<queue>.retry.1..3`, then `<queue>.dlq`), Redis Streams for domain events (`orders.events`), BullMQ for in-service jobs (`payment-deadline`, `send-email`). The outbox publishes atomically with the event store write; consumers are idempotent through an inbox.
+- Transports: RabbitMQ for commands and replies (retry tiers `<queue>.retry.1..3`, then `<queue>.dlq`), Redis Streams for domain events (`orders.events`), BullMQ for in-service jobs (`payment-deadline`, `reservation-deadline`, `send-email`). The outbox publishes atomically with the event store write; consumers are idempotent through an inbox.
 - Request, response and event shapes are Zod schemas in `packages/contracts`. Every HTTP route must also be described in `packages/docs/src/catalogue.ts`; each app's `docs.test.ts` fails otherwise. `buildApp` calls `createHttpApp` from `packages/http`, then `setupDocs`.
 - Unreadable messages throw `NonRetryableError` (RabbitMQ) or `UnrecoverableError` (BullMQ) and go straight to the DLQ; use `parseMessage` for incoming messages.
 - Read models are rebuildable: a new read model is a new consumer group at `0` with its own checkpoint table (`ReadModel` in projector-service); a rebuild truncates its tables and resets the group. The Stream is never trimmed.

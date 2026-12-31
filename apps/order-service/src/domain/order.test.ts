@@ -412,3 +412,43 @@ describe('Order aggregate: a payment after the order was cancelled', () => {
     expect(status(...done, paid, refunded)).toBe('Cancelled');
   });
 });
+
+describe('Order aggregate: the Reservation deadline', () => {
+  const unanswered: OrderCommand = { type: 'RecordReservationTimedOut', deadlineAt: DEADLINE };
+  const lateReservation = { type: 'LateReservationIgnored', payload: { reservationId: RESERVATION } };
+
+  it('expires an order whose reservation was never answered, at once', () => {
+    expect(decide(stateAfter(), unanswered, seedCatalogue)).toEqual([
+      { type: 'ReservationTimedOut', payload: { deadlineAt: DEADLINE } },
+      { type: 'OrderExpired', payload: { reason: 'reservation_timeout' } },
+    ]);
+    expect(stateAfter(unanswered)).toMatchObject({ status: 'Expired', version: 3 });
+  });
+
+  it('records a Late reservation and its release, and stays Expired', () => {
+    expect(decide(stateAfter(unanswered), reserved, seedCatalogue)).toEqual([lateReservation]);
+    expect(status(unanswered, reserved)).toBe('Expired');
+    expect(decide(stateAfter(unanswered, reserved), released, seedCatalogue)).toEqual([{ type: 'StockReleased', payload: { reservationId: RESERVATION } }]);
+    expect(stateAfter(unanswered, reserved, released)).toMatchObject({ status: 'Expired', stockReleased: true, version: 5 });
+  });
+
+  it.each([
+    ['a second deadline', [unanswered], unanswered],
+    ['a deadline after the stock was reserved', [reserved], unanswered],
+    ['a deadline after the order was rejected', [outOfStock], unanswered],
+    ['a deadline after the order was confirmed', [reserved, paid, committed], unanswered],
+    ['a late out-of-stock reply', [unanswered], outOfStock],
+    ['a second late reserved reply', [unanswered, reserved], reserved],
+    ['a reserved reply after the late one was released', [unanswered, reserved, released], reserved],
+    ['a second release', [unanswered, reserved, released], released],
+    ['a release nobody asked for', [unanswered], released],
+    ['a reserved reply after a payment timeout', [reserved, timedOut, released], reserved],
+    ['a reserved reply after a rejection', [outOfStock], reserved],
+  ] as const)('records nothing for %s', (_name, commands, command) => {
+    expect(decide(stateAfter(...(commands as readonly OrderCommand[])), command, seedCatalogue)).toEqual([]);
+  });
+
+  it('refuses a cancel once the order has expired', () => {
+    expect(() => decide(stateAfter(unanswered), cancel, seedCatalogue)).toThrowError(expect.objectContaining({ code: 'order_not_cancellable' }));
+  });
+});

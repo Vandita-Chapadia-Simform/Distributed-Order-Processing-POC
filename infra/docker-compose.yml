@@ -58,6 +58,7 @@ services:
       AMQP_URL: amqp://guest:guest@rabbitmq:5672
       RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-2000,10000,30000}
       PAYMENT_DEADLINE_MS: ${PAYMENT_DEADLINE_MS:-30000}
+      RESERVATION_DEADLINE_MS: ${RESERVATION_DEADLINE_MS:-60000}
     ports: ["3001:3001"]
     depends_on:
       postgres: { condition: service_healthy }

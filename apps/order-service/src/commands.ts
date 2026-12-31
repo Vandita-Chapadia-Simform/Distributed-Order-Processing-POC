@@ -1,4 +1,4 @@
-import { PAYMENT_DEADLINE_QUEUE, paymentRoutingKeys, routingKeys } from '@dop/contracts';
+import { PAYMENT_DEADLINE_QUEUE, paymentRoutingKeys, RESERVATION_DEADLINE_QUEUE, routingKeys } from '@dop/contracts';
 import type { Queryable } from '@dop/db';
 import { createMessage } from '@dop/messaging';
 import { enqueue, type OutboxRow } from '@dop/outbox';
@@ -32,9 +32,15 @@ function route(command: OrderSagaCommand): { routingKey: string; payload: unknow
   }
 }
 
+/** The commands that must be answered in time, and the queue of their deadline. */
+const DEADLINES: Partial<Record<OrderSagaCommand['type'], string>> = {
+  ReserveStock: RESERVATION_DEADLINE_QUEUE,
+  ChargePayment: PAYMENT_DEADLINE_QUEUE,
+};
+
 /**
  * Queue saga commands for RabbitMQ in the caller's transaction, after the events that caused them.
- * Sending a charge also schedules the Payment deadline of the order, through the `schedule` destination.
+ * A command with a deadline schedules it too, through the `schedule` destination, so neither exists without the other.
  */
 export async function enqueueSagaCommands(db: Queryable, commands: OrderSagaCommand[], { orderId, causationId }: CommandContext): Promise<void> {
   const rows = commands.flatMap((command): OutboxRow[] => {
@@ -48,7 +54,8 @@ export async function enqueueSagaCommands(db: Queryable, commands: OrderSagaComm
       payload,
     });
     const send: OutboxRow = { destination: 'rabbit', routingKey, message };
-    return command.type === 'ChargePayment' ? [send, { destination: 'schedule', routingKey: PAYMENT_DEADLINE_QUEUE, message: { orderId } }] : [send];
+    const deadline = DEADLINES[command.type];
+    return deadline ? [send, { destination: 'schedule', routingKey: deadline, message: { orderId } }] : [send];
   });
   await enqueue(db, rows);
 }

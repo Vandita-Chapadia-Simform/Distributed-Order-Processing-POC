@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { ORDER_EVENTS_STREAM, PAYMENT_DEADLINE_QUEUE, SEND_EMAIL_QUEUE } from '@dop/contracts';
+import { ORDER_EVENTS_STREAM, PAYMENT_DEADLINE_QUEUE, RESERVATION_DEADLINE_QUEUE, SEND_EMAIL_QUEUE } from '@dop/contracts';
 import { loadConfig } from '@dop/config';
 import { connectRabbit, declareTopology, parseRetryDelays, systemTopology } from '@dop/messaging';
 import { Redis } from 'ioredis';
@@ -42,6 +42,7 @@ const ops = createOps({
   topology,
   jobQueues: [
     { name: PAYMENT_DEADLINE_QUEUE, service: 'order-service' },
+    { name: RESERVATION_DEADLINE_QUEUE, service: 'order-service' },
     { name: SEND_EMAIL_QUEUE, service: 'notification-service' },
   ],
   streamGroups: [

@@ -123,6 +123,20 @@ export function orderExpired(orderId: string, version = 5): EventEnvelope {
   );
 }
 
+export function reservationTimedOut(orderId: string, version = 2): EventEnvelope {
+  return orderPlaced(
+    { type: 'ReservationTimedOut', version, occurredAt: '2026-12-13T10:01:00.000Z', payload: { deadlineAt: '2026-12-13T10:01:00.000Z' }, actor: system('reservation-deadline') },
+    orderId,
+  );
+}
+
+export function lateReservationIgnored(orderId: string, version = 4): EventEnvelope {
+  return orderPlaced(
+    { type: 'LateReservationIgnored', version, occurredAt: '2026-12-13T10:02:00.000Z', payload: { reservationId: randomUUID() }, actor: system('inventory-service') },
+    orderId,
+  );
+}
+
 export function latePaymentIgnored(orderId: string, version = 6): EventEnvelope {
   return orderPlaced(
     { type: 'LatePaymentIgnored', version, occurredAt: '2026-12-13T10:00:45.000Z', payload: { paymentId: randomUUID() }, actor: system('payment-service') },
