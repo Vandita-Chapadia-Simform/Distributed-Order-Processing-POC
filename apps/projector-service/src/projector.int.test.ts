@@ -190,6 +190,17 @@ describe('GET /orders/:id/timeline', () => {
     expect(entries[1]).toMatchObject({ actor: { id: 'reservation-deadline' }, payload: { deadlineAt: '2026-12-13T10:01:00.000Z' } });
   });
 
+  it('shows an order cancelled before its stock was answered as Cancelled, and keeps it through a Late reservation', async () => {
+    const placed = orderPlaced();
+    const id = placed.streamId;
+    const history = [placed, cancellationRequested(id, 'Placed', 2), reservationTimedOut(id, 3), orderCancelled(id, 4), lateReservationIgnored(id, 5), stockReleased(id, 6)];
+    for (const event of history) await publishEvent(rd.redis, rd.stream, event);
+    await waitFor(async () => (await get(id)).json().version === 6);
+    expect((await get(id)).json().status).toBe('Cancelled');
+    const { entries } = orderTimelineSchema.parse((await timeline(id)).json());
+    expect(entries.map((e) => e.type)).toEqual(['OrderPlaced', 'CancellationRequested', 'ReservationTimedOut', 'OrderCancelled', 'LateReservationIgnored', 'StockReleased']);
+  });
+
   it('shows a cancelled order as Cancelling until it is done, then Cancelled, with who asked on the timeline', async () => {
     const placed = orderPlaced();
     const id = placed.streamId;

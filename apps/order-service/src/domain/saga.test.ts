@@ -313,4 +313,11 @@ describe('saga: the Reservation deadline', () => {
     expect(state).toMatchObject({ status: 'Expired' });
     expect(outstandingCommand(state)).toBeNull();
   });
+
+  it('sends the same for an order cancelled while its reservation was outstanding', () => {
+    const { sent, state } = run(place, cancel, unanswered, reserved, reserved, released);
+    expect(types(sent)).toEqual([['ReserveStock'], [], [], ['ReleaseStock'], [], []]);
+    expect(state).toMatchObject({ status: 'Cancelled' });
+    expect(outstandingCommand(state)).toBeNull();
+  });
 });
