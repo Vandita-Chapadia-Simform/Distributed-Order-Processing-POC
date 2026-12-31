@@ -53,6 +53,7 @@ notifier.done.catch(() => process.exit(1));
 
 const app = await buildApp({
   serviceName: 'notification-service',
+  pool,
   runtime: { notifier, worker, queue, pool, streamRedis, bullConnection },
 });
 // On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.

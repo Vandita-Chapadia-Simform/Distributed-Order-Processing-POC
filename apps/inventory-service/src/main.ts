@@ -39,7 +39,7 @@ const inventory = await startInventory({
   onLost: exitOnLostBroker,
 });
 
-const app = await buildApp({ serviceName: 'inventory-service', runtime: { inventory, pool } });
+const app = await buildApp({ serviceName: 'inventory-service', pool, runtime: { inventory, pool } });
 // On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.
 closeOnSignals(app);
 

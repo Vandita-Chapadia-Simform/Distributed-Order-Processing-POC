@@ -45,7 +45,7 @@ const payment = await startPayment({
   onLost: exitOnLostBroker,
 });
 
-const app = await buildApp({ serviceName: 'payment-service', runtime: { payment, pool } });
+const app = await buildApp({ serviceName: 'payment-service', pool, runtime: { payment, pool } });
 // On SIGTERM or SIGINT, close the app in the order `shutdownPlan` gives (./shutdown.ts); exit 1 if a step failed, else 0.
 closeOnSignals(app);
 

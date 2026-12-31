@@ -4,17 +4,26 @@ import {
   cancelOrderResponseSchema,
   deadLettersResponseSchema,
   customerStatsSchema,
+  emailsResponseSchema,
+  emailStatusSchema,
   haltedHealthResponseSchema,
   healthResponseSchema,
+  orderEmailsResponseSchema,
   orderEventsResponseSchema,
+  orderPaymentsResponseSchema,
   orderSummarySchema,
   orderTimelineSchema,
+  paymentsResponseSchema,
+  paymentStatusSchema,
   placeOrderRequestSchema,
   placeOrderResponseSchema,
   readModelsResponseSchema,
   rebuildResponseSchema,
   replayResponseSchema,
+  reservationResponseSchema,
   statsResponseSchema,
+  stockLevelSchema,
+  stockResponseSchema,
 } from '@dop/contracts';
 import { z } from 'zod';
 
@@ -159,6 +168,79 @@ const projectorPaths = {
   },
 };
 
+const limitQuery = (what: string) => ({ name: 'limit', in: 'query', required: false, description: `How many ${what}, 1 to 500`, schema: { type: 'integer', minimum: 1, maximum: 500, default: 100 } });
+const statusQuery = (what: string, statuses: readonly string[]) => ({ name: 'status', in: 'query', required: false, description: `Only ${what} with this status`, schema: { type: 'string', enum: statuses } });
+
+const inventoryPaths = {
+  '/stock': {
+    get: {
+      summary: 'List stock levels',
+      description: 'Every SKU with what is on hand, what is reserved, and what a new order can still reserve (`available`).',
+      tags: ['stock'],
+      responses: { '200': reply('The stock, by SKU', stockResponseSchema) },
+    },
+  },
+  '/stock/{sku}': {
+    get: {
+      summary: 'Read the stock of one SKU',
+      tags: ['stock'],
+      parameters: [{ name: 'sku', in: 'path', required: true, description: 'The SKU, for example SKU-WIDGET', schema: { type: 'string' } }],
+      responses: { '200': reply('The stock level', stockLevelSchema), '400': error('The SKU is empty'), '404': error('No such SKU') },
+    },
+  },
+  '/orders/{id}/reservation': {
+    get: {
+      summary: 'Read the Reservation of an order',
+      description: 'The stock set aside for the order, and whether it is still reserved, committed or released.',
+      tags: ['orders'],
+      parameters: [idPath('The order')],
+      responses: { '200': reply('The Reservation', reservationResponseSchema), '400': error('The id is not a uuid'), '404': error('No Reservation: the order is unknown, not reserved yet, or was out of stock') },
+    },
+  },
+};
+
+const paymentPaths = {
+  '/payments': {
+    get: {
+      summary: 'List payments',
+      description: 'The latest charges and Refunds, newest first. `pending` is a charge the provider has not answered yet.',
+      tags: ['payments'],
+      parameters: [statusQuery('payments', paymentStatusSchema.options), limitQuery('payments')],
+      responses: { '200': reply('The payments', paymentsResponseSchema), '400': error('Unknown status or invalid limit (`issues` lists what is wrong)') },
+    },
+  },
+  '/orders/{id}/payments': {
+    get: {
+      summary: 'Read the payments of an order',
+      description: 'The charge of the order, then its Refund if it had one.',
+      tags: ['orders'],
+      parameters: [idPath('The order')],
+      responses: { '200': reply('The payments, oldest first', orderPaymentsResponseSchema), '400': error('The id is not a uuid'), '404': error('No payment: the order is unknown, or was not charged (yet)') },
+    },
+  },
+};
+
+const notificationPaths = {
+  '/emails': {
+    get: {
+      summary: 'List emails',
+      description: 'The latest emails and how sending each went, newest first. `skipped` means the customer was not known. Replay a failed one through ops-api.',
+      tags: ['emails'],
+      parameters: [statusQuery('emails', emailStatusSchema.options), limitQuery('emails')],
+      responses: { '200': reply('The emails', emailsResponseSchema), '400': error('Unknown status or invalid limit (`issues` lists what is wrong)') },
+    },
+  },
+  '/orders/{id}/emails': {
+    get: {
+      summary: 'Read the emails of an order',
+      description: 'An order gets its email when it ends, so until then the list is empty.',
+      tags: ['orders'],
+      parameters: [idPath('The order')],
+      responses: { '200': reply('The emails, oldest first', orderEmailsResponseSchema), '400': error('The id is not a uuid'), '404': error('This service has not seen the order (yet)') },
+    },
+  },
+};
+
 const itemPath = [
   { name: 'queue', in: 'path', required: true, description: 'The DLQ (for example inventory.commands.dlq) or BullMQ queue (payment-deadline, send-email) the dead letter is in', schema: { type: 'string' } },
   { name: 'id', in: 'path', required: true, description: 'The id from the listing: a message id, or a BullMQ job id', schema: { type: 'string' } },
@@ -228,18 +310,18 @@ const opsPaths = {
 const pathsOf: Record<ServiceName, Record<string, Record<string, unknown>>> = {
   'order-service': orderPaths,
   'projector-service': projectorPaths,
-  'inventory-service': {},
-  'payment-service': {},
-  'notification-service': {},
+  'inventory-service': inventoryPaths,
+  'payment-service': paymentPaths,
+  'notification-service': notificationPaths,
   'ops-api': opsPaths,
 };
 
 const descriptions: Record<ServiceName, string> = {
   'order-service': 'Command side: places and cancels orders, and shows their raw events. Writes events; every effect after that is asynchronous.',
   'projector-service': 'Query side: read models built from the order events (summary and timeline).',
-  'inventory-service': 'Reserves and releases stock from RabbitMQ commands. Its only HTTP endpoint is the health check.',
-  'payment-service': 'Mock payment provider driven by RabbitMQ commands. Its only HTTP endpoint is the health check.',
-  'notification-service': 'Sends emails from a BullMQ queue. Its only HTTP endpoint is the health check.',
+  'inventory-service': 'Reserves and releases stock from RabbitMQ commands. Over HTTP it only shows stock levels and Reservations.',
+  'payment-service': 'Mock payment provider driven by RabbitMQ commands. Over HTTP it only shows charges and Refunds.',
+  'notification-service': 'Sends emails from a BullMQ queue. Over HTTP it only shows what was sent and what was not.',
   'ops-api': 'Operator surface for dead letters: inspect, replay and discard RabbitMQ DLQ messages and failed BullMQ jobs. No database; changes are audit-logged against X-Operator-Id.',
 };
 
