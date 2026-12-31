@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createTestRedis, waitFor, type TestRedis } from '@dop/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { consume, countDeadLetters, ensureGroup, groupBacklog, listDeadLetters, openDeadLetters, publishEvent, readEvent, requestReplay, resetGroup, UnreadableEvent } from './index';
+import { consume, countDeadLetters, ensureGroup, groupBacklog, listDeadLetters, openDeadLetters, publishEvent, readEvent, requestDiscard, requestReplay, resetGroup, UnreadableEvent } from './index';
 
 let rd: TestRedis;
 beforeAll(() => {
@@ -302,6 +302,75 @@ describe('a Replay', () => {
     await t.idle();
     await new Promise((r) => setTimeout(r, 200)); // time for a leftover request to be carried out
     expect(await t.list()).toMatchObject([{ replayCount: 1, attempts: 1 }]);
+    await second.stop();
+  });
+});
+
+describe('a Discard', () => {
+  it('freezes the Order: neither the waiting events nor later ones are handled, also after a restart', async () => {
+    const t = await setup('freeze');
+    await t.publish('a', 1);
+    await t.publish('a', 2, { schemaVersion: 9 });
+    await t.publish('a', 3);
+    const first = await t.start();
+    await t.idle();
+    const { id } = (await t.list())[0]!;
+    expect(await requestDiscard(rd.redis, t.target, id)).toBe(true);
+    expect(await t.list()).toEqual([]);
+    await waitFor(async () => first.deadLetters.discardedCount() === 1);
+    expect(first.deadLetters.blockedCount()).toBe(0);
+    await first.stop();
+    const second = await t.start();
+    await t.publish('a', 4);
+    await t.publish('b', 1);
+    await t.idle();
+    expect(second.deadLetters.isFrozen('a')).toBe(true);
+    expect(t.seen).toEqual(['a:1', 'b:1']);
+    expect(await requestDiscard(rd.redis, t.target, id)).toBe(false); // it is gone
+    await second.stop();
+  });
+
+  it('of an entry without an Order only removes it', async () => {
+    const t = await setup('discard-orderless');
+    await t.raw({ data: '{not json' });
+    const c = await t.start();
+    await t.idle();
+    await requestDiscard(rd.redis, t.target, (await t.list())[0]!.id);
+    await t.publish('a', 1);
+    await waitFor(async () => t.seen.length === 1);
+    expect(await t.list()).toEqual([]);
+    expect(c.deadLetters.discardedCount()).toBe(0);
+    await c.stop();
+  });
+
+  it('asked for while the consumer is down takes effect when it starts', async () => {
+    const t = await setup('discard-down');
+    await t.publish('a', 1, { schemaVersion: 9 });
+    const first = await t.start();
+    await t.idle();
+    await first.stop();
+    await requestDiscard(rd.redis, t.target, (await t.list())[0]!.id);
+    const second = await t.start();
+    await waitFor(async () => second.deadLetters.isFrozen('a'));
+    await second.stop();
+  });
+
+  it('is forgotten by a reset of the group, which keeps the replay count', async () => {
+    const t = await setup('discard-reset');
+    await t.publish('a', 1, { schemaVersion: 9 });
+    const first = await t.start();
+    await t.idle();
+    const { id } = (await t.list())[0]!;
+    await requestReplay(rd.redis, t.target, id, 5);
+    await waitFor(async () => (await t.list()).length === 1);
+    await requestDiscard(rd.redis, t.target, id);
+    await waitFor(async () => first.deadLetters.isFrozen('a'));
+    await first.stop();
+    await resetGroup(rd.redis, t.stream, 'g');
+    const second = await t.start();
+    await t.idle();
+    expect(second.deadLetters.isFrozen('a')).toBe(false);
+    expect(await t.list()).toMatchObject([{ id, replayCount: 1 }]);
     await second.stop();
   });
 });

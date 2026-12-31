@@ -10,7 +10,7 @@ import {
   type StatsResponse,
 } from '@dop/contracts';
 import { deadLetterQueueName, retryQueueName, type ConfirmChannel, type GetMessage, type SystemTopology } from '@dop/messaging';
-import { countDeadLetters, deadLetterStoreName, findDeadLetter, groupBacklog, listDeadLetters, requestReplay, type GroupRef } from '@dop/streams';
+import { countDeadLetters, deadLetterStoreName, findDeadLetter, groupBacklog, listDeadLetters, requestDiscard, requestReplay, type GroupRef } from '@dop/streams';
 import { Queue, type ConnectionOptions } from 'bullmq';
 import type { Redis } from 'ioredis';
 
@@ -304,6 +304,13 @@ export function createOps({ channel: ch, redis, auditStream, topology, jobQueues
           await job.remove();
           await redis.hdel(replaysKey, `${queue}:${id}`); // a reused job id starts from zero
           return true;
+        }
+        const ref = groups.get(queue);
+        if (ref) {
+          const letter = await findDeadLetter(redis, ref, id);
+          if (!letter) return false;
+          await record('discard', 'stream', queue, id, letter.failureReason, operator);
+          return requestDiscard(redis, ref, id);
         }
         if (!dlqs.includes(queue)) return false;
         const held = await hold(queue);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { orderSummarySchema, orderTimelineSchema, readModelsResponseSchema, type EventEnvelope } from '@dop/contracts';
-import { listDeadLetters, publishEvent, requestReplay, UnreadableEvent } from '@dop/streams';
+import { listDeadLetters, publishEvent, requestDiscard, requestReplay, UnreadableEvent } from '@dop/streams';
 import { createTestApp, createTestDb, createTestRedis, testUrls, waitFor, type TestApp, type TestDb, type TestRedis } from '@dop/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { analyticsModel } from './analytics';
@@ -108,7 +108,7 @@ describe('replaying the Dead letter of a read model', () => {
 
     unreadable.clear();
     await requestReplay(rd.redis, { stream, group: 'projector' }, (await letters('projector'))[0]!.id, 5);
-    await waitFor(async () => !summary.isBlocked(failed));
+    await waitFor(async () => !summary.isStale(failed));
     const view = async (id: string) => {
       const order = { ...(await get(`/orders/${id}`)).json(), orderId: 'any' };
       const timeline = orderTimelineSchema.parse((await get(`/orders/${id}/timeline`)).json());
@@ -117,6 +117,32 @@ describe('replaying the Dead letter of a read model', () => {
     expect(await view(failed)).toEqual(await view(control));
     expect((await get('/customers/c1/stats')).json()).toMatchObject({ ordersPlaced: 2 });
     expect(await models()).toMatchObject({ summary: { blockedOrders: 0, state: 'running' } });
+  });
+});
+
+describe('discarding the Dead letter of a read model', () => {
+  it('freezes the Order at its last good data for good, in that read model only, until a rebuild can read the event', async () => {
+    const a = randomUUID();
+    const reserved = stockReserved(a);
+    unreadable.add(reserved.eventId);
+    for (const e of [orderPlaced({}, a), reserved, paymentSucceeded(a)]) await publish(e);
+    await caughtUp();
+    await requestDiscard(rd.redis, { stream, group: 'projector' }, (await letters('projector'))[0]!.id);
+    await waitFor(async () => (await models()).summary!.discardedOrders === 1);
+    await publish(orderPlaced({ type: 'StockCommitted', version: 4, payload: {} }, a)); // later still: must change nothing, and not halt
+    await caughtUp();
+    expect((await get(`/orders/${a}`)).json()).toMatchObject({ status: 'Placed', version: 1, stale: true });
+    expect((await get(`/orders/${a}/timeline`)).json()).toMatchObject({ stale: true, entries: [{ version: 1 }] });
+    expect(await models()).toMatchObject({ summary: { state: 'running', blockedOrders: 0, discardedOrders: 1 }, analytics: { blockedOrders: 0, discardedOrders: 0 } });
+    expect((await get('/health')).statusCode).toBe(200);
+
+    unreadable.clear();
+    await summary.rebuild();
+    await caughtUp();
+    const res = (await get(`/orders/${a}`)).json();
+    expect(res).toMatchObject({ status: 'Paid', version: 4 });
+    expect(res).not.toHaveProperty('stale');
+    expect(await models()).toMatchObject({ summary: { discardedOrders: 0 } });
   });
 });
 

@@ -124,8 +124,13 @@ describe('Stream Dead letters in ops-api', () => {
     expect((await replay('0-1')).statusCode).toBe(404);
   });
 
-  it('does not discard them yet', async () => {
-    expect((await app.inject({ method: 'DELETE', url: `/dead-letters/${projectorDlq}/${entryId}`, headers: OPERATOR })).statusCode).toBe(404);
-    expect(await list()).toHaveLength(1);
+  it('discards one for good, against the Operator, whatever its replay count', async () => {
+    const url = `/dead-letters/${projectorDlq}/${entryId}`;
+    expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(400); // no Operator
+    expect((await app.inject({ method: 'DELETE', url, headers: OPERATOR })).statusCode).toBe(204);
+    expect(await list()).toEqual([]);
+    const { entries } = auditResponseSchema.parse((await app.inject({ method: 'GET', url: '/audit' })).json());
+    expect(entries[0]).toMatchObject({ action: 'discard', source: 'stream', id: entryId, operator: { id: 'op-ada' } });
+    expect((await app.inject({ method: 'DELETE', url, headers: OPERATOR })).statusCode).toBe(404);
   });
 });
