@@ -20,6 +20,10 @@ _Avoid_: Product ID, article
 The ordered, append-only record of everything that happened to an Order, including who caused it and when.
 _Avoid_: Audit log, changelog
 
+**Version** (of an Order):
+How many Domain events its Order history holds. A Projection shows an Order at the Version it has reached, which can be behind.
+_Avoid_: Revision, sequence number
+
 **Actor**:
 The party responsible for a change: a customer, a system service, or an operator.
 _Avoid_: User, caller
