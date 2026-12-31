@@ -123,6 +123,8 @@ export const orderSummarySchema = z.object({
   simulate: simulationModeSchema,
   placedAt: z.iso.datetime(),
   version: z.number().int().positive(),
+  /** Only on a Blocked Order: this is its last good state, and later events are waiting. */
+  stale: z.literal(true).optional(),
 });
 export type OrderSummary = z.infer<typeof orderSummarySchema>;
 
@@ -136,7 +138,7 @@ export const timelineEntrySchema = z.object({
 });
 export type TimelineEntry = z.infer<typeof timelineEntrySchema>;
 
-export const orderTimelineSchema = z.object({ orderId: z.uuid(), entries: z.array(timelineEntrySchema) });
+export const orderTimelineSchema = z.object({ orderId: z.uuid(), entries: z.array(timelineEntrySchema), stale: z.literal(true).optional() });
 export type OrderTimeline = z.infer<typeof orderTimelineSchema>;
 
 /** The raw event stream of one Order, as stored (admin audit view). */
@@ -163,6 +165,8 @@ export const readModelStatusSchema = z.object({
   /** Entries given and not acknowledged yet. */
   pending: z.number().int().nonnegative(),
   caughtUp: z.boolean(),
+  /** Orders that wait behind a Dead letter in this group. They do not count as lag. */
+  blockedOrders: z.number().int().nonnegative().optional(),
 });
 export type ReadModelStatus = z.infer<typeof readModelStatusSchema>;
 

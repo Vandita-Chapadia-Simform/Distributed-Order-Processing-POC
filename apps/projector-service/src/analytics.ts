@@ -1,5 +1,6 @@
 import { orderPlacedPayloadSchema, type CustomerStats } from '@dop/contracts';
 import type { Pool } from '@dop/db';
+import { readPayload } from '@dop/streams';
 import { withCheckpoint, type ReadModel } from './projection';
 
 /** What each customer has ordered, from OrderPlaced. Every other event only advances the checkpoint. */
@@ -9,7 +10,7 @@ export const analyticsModel: ReadModel = {
   handle: (pool, event) =>
     withCheckpoint(pool, 'analytics_checkpoint', event, async (client) => {
       if (event.type !== 'OrderPlaced') return;
-      const placed = orderPlacedPayloadSchema.parse(event.payload);
+      const placed = readPayload(orderPlacedPayloadSchema, event);
       await client.query(
         `INSERT INTO customer_stats (customer_id, orders_placed, total_placed_cents) VALUES ($1, 1, $2)
          ON CONFLICT (customer_id) DO UPDATE SET orders_placed = customer_stats.orders_placed + 1,

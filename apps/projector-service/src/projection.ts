@@ -1,5 +1,4 @@
 import {
-  eventEnvelopeSchema,
   type ReadModelStatus,
   orderPlacedPayloadSchema,
   type Actor,
@@ -9,7 +8,7 @@ import {
   type TimelineEntry,
 } from '@dop/contracts';
 import { withTransaction, type Pool, type PoolClient } from '@dop/db';
-import { consume, ensureGroup, type GroupBacklog, groupBacklog, HaltConsumer, resetGroup, watchProgress } from '@dop/streams';
+import { consume, ensureGroup, type GroupBacklog, groupBacklog, HaltConsumer, openDeadLetters, readEvent, readPayload, resetGroup, watchProgress, type DeadLetters } from '@dop/streams';
 import type { Redis } from 'ioredis';
 
 /** Move the summary to `to` only if it is in `from`; any other status stays, and the version always advances. */
@@ -21,7 +20,7 @@ function moveFrom(summary: OrderSummary, from: OrderSummary['status'], to: Order
 export function applyEvent(summary: OrderSummary | null, event: EventEnvelope): OrderSummary | null {
   switch (event.type) {
     case 'OrderPlaced': {
-      const p = orderPlacedPayloadSchema.parse(event.payload);
+      const p = readPayload(orderPlacedPayloadSchema, event);
       return {
         orderId: event.streamId,
         status: 'Placed',
@@ -211,6 +210,8 @@ export interface RunningProjector {
   halted(): Error | undefined;
   /** Which entry it is stuck on, and why, if one has been failing for too long. It is still retrying. */
   stuck(): string | undefined;
+  /** Whether the Order waits behind a Dead letter here, so what this read model says of it is out of date. */
+  isBlocked(orderId: string): boolean;
   /** How far behind the group is. */
   backlog(): Promise<GroupBacklog>;
   /** Where this read model stands: running or halted, and how far behind. */
@@ -234,6 +235,8 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
   let halted: Error | undefined;
   let progress = watchProgress(stuckAfterMs);
   let rebuilding = false;
+  const loadDeadLetters = () => openDeadLetters({ redis, stream, group, service: 'projector-service' });
+  let deadLetters: DeadLetters = await loadDeadLetters();
 
   const launch = () => {
     abort = new AbortController();
@@ -249,8 +252,9 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
       retryDelayMs,
       onError,
       progress,
+      deadLetters,
       handler: async (raw) => {
-        await model.handle(pool, eventEnvelopeSchema.parse(raw));
+        await model.handle(pool, readEvent(raw));
       },
     });
     done = run;
@@ -275,10 +279,11 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
     },
     halted: () => halted,
     stuck: () => (halted ? undefined : progress.stuck()),
+    isBlocked: (orderId) => deadLetters.isBlocked(orderId),
     backlog: () => groupBacklog(redis, stream, group),
     async status() {
       const { lag, pending } = await groupBacklog(redis, stream, group);
-      return { name: model.name, group, state: halted ? 'halted' : 'running', reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0 };
+      return { name: model.name, group, state: halted ? 'halted' : 'running', reason: halted?.message ?? null, lag, pending, caughtUp: lag === 0 && pending === 0, blockedOrders: deadLetters.blockedCount() };
     },
     stop: stopConsumer,
     async rebuild() {
@@ -290,6 +295,7 @@ export async function startProjector(opts: ProjectorOptions): Promise<RunningPro
         // skips what it already applied and ends the same. The other order would leave empty tables and a group
         // that resumes mid-history, with orders missing for good.
         await resetGroup(redis, stream, group, '0');
+        deadLetters = await loadDeadLetters();
         await withTransaction(pool, (client) => client.query(`TRUNCATE ${model.tables.join(', ')}`));
         launch();
       } finally {

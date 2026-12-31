@@ -7,17 +7,17 @@ export const OPERATOR_HEADER = 'x-operator-id';
 /** A Dead letter is replayed at most this many times; after that an operator must discard it or fix it by hand. */
 export const MAX_REPLAYS = 5;
 
-export const deadLetterSourceSchema = z.enum(['rabbitmq', 'bullmq']);
+export const deadLetterSourceSchema = z.enum(['rabbitmq', 'bullmq', 'stream']);
 export type DeadLetterSource = z.infer<typeof deadLetterSourceSchema>;
 
-/** One Dead letter: a RabbitMQ message in a DLQ, or a BullMQ job in a failed set. */
+/** One Dead letter: a RabbitMQ message in a DLQ, a BullMQ job in a failed set, or a Stream entry one consumer group cannot read. */
 export const deadLetterSchema = z.object({
   source: deadLetterSourceSchema,
-  /** The DLQ (RabbitMQ) or the job queue (BullMQ) it sits in. */
+  /** The DLQ (RabbitMQ), the job queue (BullMQ) or `<stream>.<group>.dlq` (Stream) it sits in. */
   queue: z.string().min(1),
   /** Unique within its queue; use it with the queue to replay or discard. */
   id: z.string().min(1),
-  /** The routing key it was published with (RabbitMQ) or the job name (BullMQ). */
+  /** The routing key it was published with (RabbitMQ) the job name (BullMQ) or the event type (Stream). */
   routingKey: z.string().nullable(),
   /** Failures so far. */
   attempts: z.number().int().nonnegative(),
@@ -84,11 +84,21 @@ export const jobQueueStatSchema = z.object({
   failed: z.number().int().nonnegative(),
 });
 
+/** One consumer group of a Stream. */
+export const streamGroupStatSchema = z.object({
+  name: z.string().min(1),
+  group: z.string().min(1),
+  lag: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+  deadLetters: z.number().int().nonnegative(),
+});
+
 /** Queue depths and failure counts. */
 export const statsResponseSchema = z.object({
   rabbitmq: z.array(rabbitQueueStatSchema),
   bullmq: z.array(jobQueueStatSchema),
-  /** Messages in DLQs plus jobs in failed sets: what an operator has to look at. */
+  streams: z.array(streamGroupStatSchema).optional(),
+  /** Messages in DLQs, jobs in failed sets and Stream Dead letters: what an operator has to look at. */
   deadLetters: z.number().int().nonnegative(),
 });
 export type StatsResponse = z.infer<typeof statsResponseSchema>;

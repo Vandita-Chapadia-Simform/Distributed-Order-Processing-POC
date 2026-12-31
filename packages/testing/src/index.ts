@@ -79,7 +79,9 @@ export function createTestRedis(): TestRedis {
       return r;
     },
     async drop() {
-      await redis.del(stream);
+      // Everything named after this test's Stream: its groups' Dead letters, and further Streams tests derived from it.
+      const keys = await redis.keys(`${stream}*`);
+      if (keys.length > 0) await redis.del(...keys);
       await Promise.all([redis.quit(), ...extra.map((r) => r.quit())]);
     },
   };
