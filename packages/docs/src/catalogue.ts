@@ -259,7 +259,7 @@ const opsPaths = {
   '/dead-letters': {
     get: {
       summary: 'List dead letters',
-      description: 'Every message in a RabbitMQ *.dlq, every failed BullMQ job and every Stream event a read model could not read (`orders.events.<group>.dlq`): id, routing key, attempts, failure reason, payload and replay count. Looking takes nothing off a queue. At most 500 per queue are shown.',
+      description: 'Every message in a RabbitMQ *.dlq, every failed BullMQ job and every Stream event a consumer could not read (`orders.events.<group>.dlq`): id, routing key, attempts, failure reason, payload and replay count. Looking takes nothing off a queue. At most 500 per queue are shown.',
       tags: ['dead letters'],
       parameters: [queueQuery],
       responses: { '200': reply('The dead letters', deadLettersResponseSchema), '400': error('Invalid query'), '404': error('Unknown queue (`unknown_queue`)') },
@@ -291,7 +291,7 @@ const opsPaths = {
   '/dead-letters/{queue}/{id}': {
     delete: {
       summary: 'Discard one dead letter',
-      description: 'Removes it for good and records the operator in the audit log. Discarding a Stream event freezes its order in that read model (`stale: true`) until a rebuild.',
+      description: 'Removes it for good and records the operator in the audit log. Discarding a Stream event freezes its order in a read model (`stale: true`) until a rebuild; notification-service carries on with the later events.',
       tags: ['dead letters'],
       parameters: [...itemPath, operatorHeader],
       responses: { '204': reply('Discarded'), '400': error('No operator (`operator_required`)'), '404': error('No such dead letter (`dead_letter_not_found`)') },

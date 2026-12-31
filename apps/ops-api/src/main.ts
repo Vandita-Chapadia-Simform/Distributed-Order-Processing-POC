@@ -47,6 +47,7 @@ const ops = createOps({
   streamGroups: [
     { stream: ORDER_EVENTS_STREAM, group: 'projector' },
     { stream: ORDER_EVENTS_STREAM, group: 'analytics' },
+    { stream: ORDER_EVENTS_STREAM, group: 'notifications' },
   ],
   bullConnection,
 });

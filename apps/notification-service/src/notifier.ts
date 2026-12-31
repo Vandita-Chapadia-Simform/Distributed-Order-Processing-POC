@@ -1,6 +1,5 @@
 import {
   SEND_EMAIL_QUEUE,
-  eventEnvelopeSchema,
   orderCancelledEventSchema,
   orderConfirmedEventSchema,
   orderExpiredEventSchema,
@@ -14,7 +13,7 @@ import {
 } from '@dop/contracts';
 import type { Pool, PoolClient } from '@dop/db';
 import { processOnce } from '@dop/messaging';
-import { consume, ensureGroup, watchProgress } from '@dop/streams';
+import { consume, ensureGroup, openDeadLetters, readEvent, readTyped, watchProgress } from '@dop/streams';
 import type { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { recipientFor } from './templates';
@@ -26,17 +25,17 @@ export const CONSUMER = 'notifications';
 function emailFor(event: EventEnvelope): { template: EmailTemplate; params: EmailParams } | null {
   switch (event.type) {
     case 'OrderConfirmed':
-      return { template: 'order-confirmed', params: { totalCents: orderConfirmedEventSchema.parse(event).payload.total } };
+      return { template: 'order-confirmed', params: { totalCents: readTyped(orderConfirmedEventSchema, event).payload.total } };
     case 'OrderRejected': {
-      const { missingLines, reason } = orderRejectedEventSchema.parse(event).payload;
+      const { missingLines, reason } = readTyped(orderRejectedEventSchema, event).payload;
       return { template: 'order-rejected', params: { reason, missingLines } };
     }
     case 'PaymentFailed':
-      return { template: 'payment-failed', params: { reason: paymentFailedEventSchema.parse(event).payload.reason } };
+      return { template: 'payment-failed', params: { reason: readTyped(paymentFailedEventSchema, event).payload.reason } };
     case 'OrderExpired':
-      return { template: 'order-expired', params: { reason: orderExpiredEventSchema.parse(event).payload.reason } };
+      return { template: 'order-expired', params: { reason: readTyped(orderExpiredEventSchema, event).payload.reason } };
     case 'OrderCancelled':
-      return { template: 'order-cancelled', params: { reason: orderCancelledEventSchema.parse(event).payload.reason } };
+      return { template: 'order-cancelled', params: { reason: readTyped(orderCancelledEventSchema, event).payload.reason } };
     default:
       return null;
   }
@@ -60,11 +59,9 @@ async function logEmail(client: PoolClient, event: EventEnvelope, template: Emai
  * the transaction rolls back and the retry starts over; if the commit is lost after the job was added, the
  * retry adds the same job id again, which BullMQ ignores. Nothing else the order does waits on this.
  */
-export async function handleEvent(pool: Pool, queue: Queue<SendEmailJob>, raw: unknown): Promise<void> {
-  const event = eventEnvelopeSchema.parse(raw);
-
+export async function handleEvent(pool: Pool, queue: Queue<SendEmailJob>, event: EventEnvelope): Promise<void> {
   if (event.type === 'OrderPlaced') {
-    const { customerId } = orderPlacedEventSchema.parse(event).payload;
+    const { customerId } = readTyped(orderPlacedEventSchema, event).payload;
     await pool.query('INSERT INTO order_contacts (order_id, customer_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [event.streamId, customerId]);
     return;
   }
@@ -97,6 +94,8 @@ export interface NotifierOptions {
   retryDelayMs?: number;
   /** How long one entry may take before `stuck()` reports it. */
   stuckAfterMs?: number;
+  /** What to do with each event; `handleEvent` unless given. */
+  handle?: typeof handleEvent;
   onError?: (err: unknown) => void;
 }
 
@@ -108,10 +107,15 @@ export interface RunningNotifier {
   stuck(): string | undefined;
 }
 
-/** Join the consumer group at the start of the stream and queue mail for every event that needs it. */
+/**
+ * Join the consumer group at the start of the stream and queue mail for every event that needs it. An event it cannot
+ * read is a Dead letter and blocks its Order here: carrying on past an unreadable OrderPlaced would lose the final email.
+ */
 export async function startNotifier(opts: NotifierOptions): Promise<RunningNotifier> {
-  const { pool, queue, redis, stream, group, consumer, blockMs, retryDelayMs, stuckAfterMs, onError } = opts;
+  const { pool, queue, redis, stream, group, consumer, blockMs, retryDelayMs, stuckAfterMs, handle = handleEvent, onError } = opts;
   await ensureGroup(redis, stream, group, '0');
+  // Each email stands alone, so after a Discard the Order's later events are still handled.
+  const deadLetters = await openDeadLetters({ redis, stream, group, service: 'notification-service', afterDiscard: 'skip' });
   const abort = new AbortController();
   const progress = watchProgress(stuckAfterMs);
   const done = consume<unknown>({
@@ -124,7 +128,8 @@ export async function startNotifier(opts: NotifierOptions): Promise<RunningNotif
     retryDelayMs,
     onError,
     progress,
-    handler: (raw) => handleEvent(pool, queue, raw),
+    deadLetters,
+    handler: (raw) => handle(pool, queue, readEvent(raw)),
   });
   done.catch((err) => onError?.(err));
   return {

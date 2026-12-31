@@ -4,7 +4,7 @@ status: accepted
 
 # An unreadable Stream event becomes a Dead letter and blocks only its Order
 
-When a consumer group cannot read an entry of `orders.events`, the entry becomes a Dead letter of that group, kept in Redis, and the group stops advancing that one Order until an Operator replays or discards it. Every other Order, and every other group, carries on. ops-api records the Operator's request in Redis and the group's own consumer carries it out. This applies to `projector`, `analytics` and `notifications`. Decided for #55; not built yet.
+When a consumer group cannot read an entry of `orders.events`, the entry becomes a Dead letter of that group, kept in Redis, and the group stops advancing that one Order until an Operator replays or discards it. Every other Order, and every other group, carries on. ops-api records the Operator's request in Redis and the group's own consumer carries it out. This applies to `projector`, `analytics` and `notifications`. Decided for #55 and built in #57 to #60.
 
 ## Decisions and why
 

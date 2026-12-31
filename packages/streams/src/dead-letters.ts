@@ -130,6 +130,8 @@ export interface OperatorRequest {
 export interface DeadLetters {
   isBlocked(streamId: string): boolean;
   blockedCount(): number;
+  /** Whether a Discard leaves the Order's later events to be handled, rather than freezing the Order. */
+  readonly skipsDiscarded: boolean;
   /** Whether a Discard froze the Order: nothing of it is handled any more. */
   isFrozen(streamId: string): boolean;
   discardedCount(): number;
@@ -139,9 +141,9 @@ export interface DeadLetters {
   add(entry: EntryInfo, failure: { reason: string; attempts: number }): Promise<void>;
   /** The oldest request not done: its Dead letter, and that entry and those waiting behind it, in order. */
   nextRequest(): Promise<OperatorRequest | undefined>;
-  /** Carry out a Discard: freeze the Order, forget what waited, and drop the request. */
+  /** Carry out a Discard that freezes: freeze the Order, forget what waited, and drop the request. */
   discarded(letter: StreamDeadLetter): Promise<void>;
-  /** Every entry of the Replay was handled: unblock the Order and drop the request. */
+  /** Every entry of the request was handled: unblock the Order and drop the request. */
   replayed(letter: StreamDeadLetter): Promise<void>;
   /** One entry of the Replay cannot be read: it is the Order's Dead letter now. Those before it are done. */
   replayFailed(replay: OperatorRequest, failedId: string, reason: string): Promise<void>;
@@ -159,12 +161,23 @@ export function entryInfo(id: string, fields: string[]): EntryInfo {
   return { id, streamId: field('streamId'), version: Number.isInteger(version) && version > 0 ? version : null, type: field('type'), data: field('data') ?? '' };
 }
 
+export interface OpenOptions extends GroupRef {
+  redis: Redis;
+  /** Recorded on each Dead letter. */
+  service: string;
+  /**
+   * What a Discard does to the Order. `freeze` (the default) handles nothing more of it, for a consumer whose events
+   * build on each other, like a read model. `skip` carries on with the later events, for one whose events stand alone.
+   */
+  afterDiscard?: 'freeze' | 'skip';
+}
+
 /**
  * Load a group's state for its consumer. The group has one consumer, the only writer, so which Orders are blocked is
  * kept in memory: a health check or a read can ask without waiting for the connection, which blocking reads hold.
  * Each change is one Redis transaction with the acknowledgement of its entry, so a crash leaves both or neither.
  */
-export async function openDeadLetters({ redis, service, ...ref }: GroupRef & { redis: Redis; service: string }): Promise<DeadLetters> {
+export async function openDeadLetters({ redis, service, afterDiscard = 'freeze', ...ref }: OpenOptions): Promise<DeadLetters> {
   const keys = keysOf(ref);
   const blocked = new Set(await redis.hkeys(keys.blocked));
   const frozen = new Set(await redis.hkeys(keys.discarded));
@@ -174,6 +187,7 @@ export async function openDeadLetters({ redis, service, ...ref }: GroupRef & { r
   };
   return {
     read,
+    skipsDiscarded: afterDiscard === 'skip',
     isBlocked: (streamId) => blocked.has(streamId),
     blockedCount: () => blocked.size,
     isFrozen: (streamId) => frozen.has(streamId),

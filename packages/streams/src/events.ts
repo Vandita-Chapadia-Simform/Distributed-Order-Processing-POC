@@ -29,6 +29,11 @@ export function readEvent(raw: unknown): EventEnvelope {
   return read(eventEnvelopeSchema, raw, 'event');
 }
 
+/** An event through the full schema of its type, payload included; throws `UnreadableEvent` when it does not fit. */
+export function readTyped<T>(schema: Schema<T>, event: EventEnvelope): T {
+  return read(schema, event, `${event.type} event`);
+}
+
 /** The payload of an event through the schema of its type; throws `UnreadableEvent` when it does not fit. */
 export function readPayload<T>(schema: Schema<T>, event: EventEnvelope): T {
   return read(schema, event.payload, `${event.type} payload`);
