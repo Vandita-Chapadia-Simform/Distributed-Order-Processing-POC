@@ -80,9 +80,8 @@ function commandFor(state: OrderState | null): OrderSagaCommand | null {
       if (!state.stockReleased) return { type: 'ReleaseStock', reservationId: reservationOf(state) };
       return refundCommand(state);
     case 'Expired':
-      return lateReleasePending(state) ? { type: 'ReleaseStock', reservationId: reservationOf(state) } : refundCommand(state);
     case 'Cancelled':
-      return refundCommand(state);
+      return lateReleasePending(state) ? { type: 'ReleaseStock', reservationId: reservationOf(state) } : refundCommand(state);
     case 'Cancelling':
       return cancellingCommand(state);
     default:

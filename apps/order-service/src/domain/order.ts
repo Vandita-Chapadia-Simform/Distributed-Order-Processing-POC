@@ -249,13 +249,14 @@ const CANCELLABLE: readonly string[] = ['Placed', 'StockReserved', 'Paid'];
 const isCancellable = (status: OrderState['status']): status is CancellableStatus => CANCELLABLE.includes(status);
 
 /**
- * The command a Cancelling order still waits on from before the cancel arrived. A cancel never
- * abandons it: the order waits for the reply, so there is still one command outstanding, then compensates.
+ * The command a Cancelling order still waits on from before the cancel arrived. A cancel never abandons it, so
+ * there is still one command outstanding. The wait ends with the reply, or with that step's deadline if it has
+ * one (the commit has none); then the order compensates.
  */
 export function awaitedBeforeCancel(state: OrderState): 'ReserveStock' | 'ChargePayment' | 'CommitStock' | null {
   switch (state.cancelledFrom) {
     case 'Placed':
-      return state.reservationId ? null : 'ReserveStock';
+      return state.reservationId || state.reservationTimedOut ? null : 'ReserveStock';
     case 'StockReserved':
       return state.chargeSettled ? null : 'ChargePayment';
     case 'Paid':
@@ -359,11 +360,12 @@ function decideOn(state: OrderState, command: Exclude<OrderCommand, PlaceOrder>)
       return state.status === 'StockReserved' || awaited === 'ChargePayment'
         ? [{ type: 'PaymentTimedOut', payload: { deadlineAt: command.deadlineAt } }]
         : [];
-    case 'RecordReservationTimedOut':
+    case 'RecordReservationTimedOut': {
       // Nothing is reserved as far as this order knows, so there is nothing to wait for: it ends now.
-      return state.status === 'Placed'
-        ? [{ type: 'ReservationTimedOut', payload: { deadlineAt: command.deadlineAt } }, orderExpiredEvent('reservation_timeout')]
-        : [];
+      const timeout: OrderEvent = { type: 'ReservationTimedOut', payload: { deadlineAt: command.deadlineAt } };
+      if (state.status === 'Placed') return [timeout, orderExpiredEvent('reservation_timeout')];
+      return awaited === 'ReserveStock' ? [timeout] : []; // `endCancellation` adds the end
+    }
     case 'RecordPaymentRefunded': {
       const refund: OrderEvent = { type: 'PaymentRefunded', payload: { paymentId: command.paymentId } };
       if (cancelling) {

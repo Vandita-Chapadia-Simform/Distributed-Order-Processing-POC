@@ -53,7 +53,7 @@ The time within which a Payment must report back before the Order expires.
 _Avoid_: Payment timeout (that is the simulated provider mode)
 
 **Reservation deadline**:
-The time within which a Reservation must be answered before the Order expires.
+The time within which a Reservation must be answered before the Order ends without it: expired, or cancelled if the customer had asked for that.
 _Avoid_: Reservation timeout, reservation TTL (that would be how long reserved stock is kept)
 
 **Late reservation**:

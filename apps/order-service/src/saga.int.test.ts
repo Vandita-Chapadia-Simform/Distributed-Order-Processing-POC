@@ -521,6 +521,59 @@ describe('Reservation deadline fires', () => {
     await expect(fireReservationDeadline(randomUUID())).resolves.toBeUndefined();
   });
 
+  it('ends a cancelled order that still waited for its stock, and releases a Late reservation once', async () => {
+    const orderId = await place();
+    await commandsFor(orderId);
+    await cancelOrder(orderId, 'changed my mind');
+    await fireReservationDeadline(orderId);
+    await fireReservationDeadline(orderId);
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'CancellationRequested', 'ReservationTimedOut', 'OrderCancelled']);
+    expect((await readStream(db.pool, orderId))[3]!.payload).toEqual({ reason: 'changed my mind' });
+
+    await sendReply(reserved(orderId));
+    await sendReply(reserved(orderId));
+    await commandsFor(orderId, 2);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'StockReleased');
+    await settled();
+    expect((await history(orderId)).slice(4)).toEqual(['LateReservationIgnored', 'StockReleased']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ReleaseStock']);
+  });
+
+  it('leaves a cancelled order alone when its stock was reserved in time', async () => {
+    const orderId = await place();
+    await commandsFor(orderId);
+    await cancelOrder(orderId);
+    await sendReply(reserved(orderId));
+    await commandsFor(orderId, 2);
+    await fireReservationDeadline(orderId);
+    await sendReply(released(orderId));
+    await reaches(orderId, 'OrderCancelled');
+    expect(await history(orderId)).toEqual(['OrderPlaced', 'CancellationRequested', 'StockReserved', 'StockReleased', 'OrderCancelled']);
+    expect(typesSent(orderId)).toEqual(['ReserveStock', 'ReleaseStock']);
+  });
+
+  it('together with a cancel: the order ends Cancelled, or it expires and the cancel is refused', async () => {
+    const orders = await Promise.all(Array.from({ length: 12 }, () => place()));
+    const outcomes = await Promise.all(
+      orders.map(async (id) => {
+        const [asked] = await Promise.all([
+          cancelOrder(id).then(() => 'accepted', (e: unknown) => (e as { code?: string }).code),
+          withRetry(() => fireReservationDeadline(id)),
+        ]);
+        return asked;
+      }),
+    );
+    for (const [i, id] of orders.entries()) {
+      expect(await history(id)).toEqual(
+        outcomes[i] === 'accepted'
+          ? ['OrderPlaced', 'CancellationRequested', 'ReservationTimedOut', 'OrderCancelled']
+          : ['OrderPlaced', 'ReservationTimedOut', 'OrderExpired'],
+      );
+      expect(['accepted', 'order_not_cancellable']).toContain(outcomes[i]);
+    }
+  });
+
   it('together with the reserved reply: the order carries on, or it expires and the stock is released once', async () => {
     const orders = await Promise.all(Array.from({ length: 12 }, () => place()));
     await Promise.all(orders.map((id) => commandsFor(id)));
