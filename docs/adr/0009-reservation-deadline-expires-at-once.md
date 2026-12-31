@@ -4,7 +4,7 @@ status: accepted
 
 # An unanswered Reservation expires the Order at once, and a Late reservation is released
 
-An Order whose Reservation is not answered within the Reservation deadline (60 seconds by default, counted from placement) becomes `Expired` immediately, or `Cancelled` if the customer had already asked to cancel. The `ReserveStock` command is not withdrawn. If inventory-service reserves the stock later, order-service records a Late reservation and sends a Release; the Order keeps its terminal state. Decided for #67; not built yet (#68 to #70).
+An Order whose Reservation is not answered within the Reservation deadline (60 seconds by default, counted from placement) becomes `Expired` immediately, or `Cancelled` if the customer had already asked to cancel. The `ReserveStock` command is not withdrawn. If inventory-service reserves the stock later, order-service records a Late reservation and sends a Release; the Order keeps its terminal state. Decided for #67 and built in #68 to #70.
 
 ## Decisions and why
 
