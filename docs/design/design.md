@@ -13,17 +13,17 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 | Saga | Orchestrated by `order-service`; reserve, charge, commit, confirm; one outstanding command per order |
 | RabbitMQ | Commands and replies; topic exchanges `commands` and `replies`; TTL retry tiers and DLQ per work queue |
 | Redis Streams | `orders.events`: domain events to consumer groups (`projector`, `notifications`, optional `analytics`); AOF on (`appendfsync everysec`: a crash can lose about a second of writes), never trimmed |
-| BullMQ | `payment-deadline` (order-service, delayed 30s) and `send-email` (notification-service) |
+| BullMQ | `reservation-deadline` and `payment-deadline` (order-service, delayed 60s and 30s) and `send-email` (notification-service) |
 | Reliability | Outbox per service, inbox per consumer, at-least-once everywhere |
 | Stack | Node + TS, pnpm workspaces, NestJS on Express, Zod, plain pg + SQL migrations, amqplib, ioredis, BullMQ, Vitest on the Compose infrastructure |
 
 ## 1. Services
 
 ### order-service (command side and saga)
-- **Responsibility:** accept orders, own the Order aggregate and the saga, schedule the payment deadline.
+- **Responsibility:** accept orders, own the Order aggregate and the saga, schedule the Reservation deadline and the Payment deadline.
 - **Owned data:** `orders` DB: `events` (event store), `idempotency_keys`, `outbox`, `inbox`, static price catalogue (seed file).
 - **API (commands):** `POST /orders` (requires `Idempotency-Key`; optional `X-Customer-Id`; body `{lines:[{sku,qty}], simulate}`; returns `202 {orderId}`), `POST /orders/:id/cancel`, `GET /admin/orders/:id/events` (raw stream, audit).
-- **Consumes:** replies from `order.replies`; `payment-deadline` jobs.
+- **Consumes:** replies from `order.replies`; `reservation-deadline` and `payment-deadline` jobs.
 - **Publishes:** order domain events to Stream; commands to RabbitMQ.
 
 ### inventory-service
@@ -64,7 +64,7 @@ Status: draft for review. No code yet. Vocabulary is defined in `CONTEXT.md`; th
 - **Responsibility:** operator surface for dead letters. No database access.
 - **API:** list RabbitMQ `*.dlq` messages and BullMQ failed jobs (message id, routing key, attempts, failure reason, payload); replay one or all (max 5 replays each, tracked in `x-replay-count`); discard one (audit-logged with `operator` actor from `X-Operator-Id`); `GET /stats` (queue depths, failed counts).
 - **Stream Dead letters:** listed with source `stream` under `orders.events.<group>.dlq` and counted in `/stats`, read from Redis. A Replay checks the limit, raises the count (kept in Redis, by entry id), takes the Dead letter off the list and queues a request in one script; `replayed` means handed over. A Discard is handed over the same way.
-- **Transport (as built):** AMQP only, no management HTTP API. A DLQ is read with `basic.get` and the messages are held unacknowledged, then put back, so listing is looking, not taking; replay republishes to the original queue (publisher confirm, then ack the DLQ copy) and drops `x-attempt` and the failure headers so the message gets a fresh run of retry tiers. Depths come from `checkQueue`. BullMQ `Queue` API against the two job queues, retrying through `job.retry('failed', { resetAttemptsMade: true })`. Operations on the DLQs run one at a time.
+- **Transport (as built):** AMQP only, no management HTTP API. A DLQ is read with `basic.get` and the messages are held unacknowledged, then put back, so listing is looking, not taking; replay republishes to the original queue (publisher confirm, then ack the DLQ copy) and drops `x-attempt` and the failure headers so the message gets a fresh run of retry tiers. Depths come from `checkQueue`. BullMQ `Queue` API against the three job queues, retrying through `job.retry('failed', { resetAttemptsMade: true })`. Operations on the DLQs run one at a time.
 - **Replay count:** `x-replay-count` on the message; for a BullMQ job a field in a Redis hash (BullMQ has no place for it). The 6th replay of either is refused with 409.
 - **Audit log:** ops-api has no database, so each replay and discard is an entry in the Redis Stream `ops.audit` (`GET /audit`), written before the action takes effect: a crash in between leaves an entry for something that did not happen, never the reverse. The routing key of a message is kept in `x-routing-key`, set by `consumeQueue` on first failure, because retry copies are sent by queue name.
 
@@ -79,7 +79,7 @@ flowchart LR
     api[Command API]
     agg[Order aggregate + saga]
     relayO[Outbox relay]
-    dl[payment-deadline worker]
+    dl[deadline workers: reservation, payment]
   end
   subgraph inv[inventory-service]
     invH[Command handlers]
@@ -114,7 +114,7 @@ flowchart LR
   pgO --> relayO
   relayO -->|events| redis
   relayO -->|commands| rmq
-  relayO -->|schedule deadline| redis
+  relayO -->|schedule deadlines| redis
   redis -->|deadline job| dl --> agg
   rmq -->|inventory.*| invH --> pgI
   pgI --> relayI -->|replies| rmq
@@ -137,6 +137,7 @@ stateDiagram-v2
   [*] --> Placed: OrderPlaced
   Placed --> StockReserved: inventory.reserved
   Placed --> Rejected: inventory.out-of-stock
+  Placed --> Expired: reservation deadline fires
   StockReserved --> Paid: payment.succeeded
   StockReserved --> ReleasingStock: payment.declined
   ReleasingStock --> PaymentFailed: inventory.released
@@ -146,7 +147,7 @@ stateDiagram-v2
   Placed --> Cancelling: cancel
   StockReserved --> Cancelling: cancel
   Paid --> Cancelling: cancel
-  Cancelling --> Cancelled: all compensations done
+  Cancelling --> Cancelled: all compensations done, or reservation deadline fires
   Rejected --> [*]
   PaymentFailed --> [*]
   Expired --> [*]
@@ -156,12 +157,14 @@ stateDiagram-v2
 
 Rules that the diagram cannot show:
 - **Cancel from `Confirmed` or any terminal state** is rejected with `409`.
-- **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
+- **One outstanding command per order.** Compensations are queued and sent one at a time, in this order: refund (if paid), then release. A cancel that arrives while a command is outstanding moves the order to `Cancelling` immediately; the saga continues when the outstanding reply lands, then runs the compensation queue. Example: cancel in `Placed` while `reserve` is outstanding: if the reply is `reserved`, queue a release; if `out-of-stock`, go straight to `Cancelled`; if neither arrives, the Reservation deadline ends it. Example: cancel while `commit` is outstanding: wait for `committed`, then refund, then release (which returns committed stock).
 - **Late payment.** `payment.succeeded` arriving in `Expiring`, `Expired` or `Cancelling` records `LatePaymentIgnored` and queues `payment.refund`. The order's state does not change, but an `Expiring`/`Cancelling` order is not terminal until the refund reply also arrives.
 - **A cancelling order never abandons the command it was waiting for.** In `StockReserved` that is the charge, which may never answer (`hang`): the Payment deadline then ends the wait, as it does for any order, and the late payment rule refunds a payment that arrives afterwards. A decline recorded while cancelling is stored as `PaymentFailed` but does not move the order out of `Cancelling`.
 - **Cancel from `Expiring`, `ReleasingStock` or `Cancelling`:** `Expiring` and `ReleasingStock` are already compensating, so a cancel gets `409`; a second cancel of a `Cancelling` order is accepted and changes nothing. A refund for a payment taken in time goes before the release; a late payment is refunded after the release that was already outstanding.
-- **Compensation in the DLQ** leaves the order in its transient state until an operator replays it.
-- **Payment deadline** is the only step deadline. Reserve and commit rely on retry, DLQ and operator replay.
+- **Compensation in the DLQ** leaves the order in its transient state until an operator replays it. The release of a late reservation is the exception: the order has already ended, and only its stock waits for the replay.
+- **Reservation deadline (ADR 0009).** An Order still waiting for its Reservation 60 seconds after placement (`RESERVATION_DEADLINE_MS`) ends at once: `Expired` from `Placed`, `Cancelled` if it was cancelled there. It does not wait in `Expiring`, because inventory-service may never answer. The default outlasts the retry tiers (42 seconds), so a retry can still save the Order.
+- **Late reservation.** `inventory.reserved` arriving after that records `LateReservationIgnored` and queues `inventory.release`; the state does not change. A late `inventory.out-of-stock` records nothing.
+- **Reserve and charge have a deadline; commit, release and refund do not.** Those rely on retry, DLQ and operator replay.
 - **Aggregate version checks** resolve races such as a cancel colliding with a reply: the loser reloads and re-decides.
 
 ## 4. Sagas
@@ -181,7 +184,7 @@ sequenceDiagram
   participant P as projector
   participant N as notification
   C->>OS: POST /orders (Idempotency-Key)
-  OS->>OS: append OrderPlaced + outbox (stream, inventory.reserve)
+  OS->>OS: append OrderPlaced + outbox (stream, inventory.reserve, schedule reservation deadline)
   OS-->>C: 202 {orderId}
   OS->>STR: OrderPlaced
   STR->>P: update order_summary/timeline
@@ -189,7 +192,7 @@ sequenceDiagram
   RMQ->>INV: reserve (all-or-nothing)
   INV->>RMQ: inventory.reserved
   RMQ->>OS: reply
-  OS->>OS: append StockReserved + outbox (payment.charge, schedule deadline)
+  OS->>OS: append StockReserved + outbox (payment.charge, schedule payment deadline)
   OS->>RMQ: payment.charge {simulate: success}
   RMQ->>PAY: charge
   PAY->>RMQ: payment.succeeded
@@ -273,7 +276,37 @@ sequenceDiagram
 
 If the deadline job fires but the order is no longer awaiting payment, the handler is a no-op. With `hang`, only the first half happens (no late success).
 
-### 4.5 Email provider down
+### 4.5 Inventory outage (late reservation, then release)
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant OS as order-service
+  participant BQ as BullMQ
+  participant RMQ
+  participant INV
+  C->>OS: POST /orders
+  OS->>OS: append OrderPlaced + outbox (inventory.reserve, schedule deadline)
+  OS->>RMQ: inventory.reserve
+  OS->>BQ: delayed job reservation-deadline, jobId reservation-deadline-{orderId} (60s)
+  Note over RMQ,INV: inventory-service is down: the command waits in its queue
+  BQ-->>OS: deadline fires (60s)
+  OS->>OS: still Placed: append ReservationTimedOut, OrderExpired (terminal, one email)
+  Note over INV: inventory-service is back
+  RMQ->>INV: reserve
+  INV->>RMQ: inventory.reserved
+  RMQ->>OS: reply
+  OS->>OS: append LateReservationIgnored
+  OS->>RMQ: inventory.release
+  RMQ->>INV: release
+  INV->>RMQ: inventory.released
+  RMQ->>OS: reply
+  OS->>OS: append StockReleased
+```
+
+An Order cancelled during the outage ends the same way, with `OrderCancelled` instead of `OrderExpired`. If the deadline job fires after the reply, the handler is a no-op. A `ReleaseStock` that fails here lands in `inventory.commands.dlq`: the Order has already ended, and its stock stays reserved until an operator replays it.
+
+### 4.6 Email provider down
 
 ```mermaid
 sequenceDiagram
@@ -298,7 +331,7 @@ sequenceDiagram
   BQ->>M: SMTP send ok
 ```
 
-### 4.6 Poison message
+### 4.7 Poison message
 
 ```mermaid
 sequenceDiagram
@@ -318,7 +351,7 @@ sequenceDiagram
 
 A genuine handler failure (a transient error) differs: it goes to `.retry.1`, then `.retry.2`, then `.retry.3`, and only after the third failure to the DLQ.
 
-A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (the operator replay is the ops-api slice, #11).
+A `ReleaseStock` that exhausts its retries lands in `inventory.commands.dlq` and the Order stays in `ReleasingStock`, with its stock still reserved, until an operator replays the dead letter (the operator replay is the ops-api slice, #11). If it was releasing a late reservation, the Order has already ended and only the stock waits (4.5).
 
 ## 5. Event catalogue
 
@@ -338,6 +371,8 @@ Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `ty
 | PaymentSucceeded | projector | paymentId, amount |
 | PaymentFailed | projector, notification | reason |
 | PaymentTimedOut | projector | deadlineAt |
+| ReservationTimedOut | projector | deadlineAt |
+| LateReservationIgnored | projector | reservationId |
 | LatePaymentIgnored | projector | paymentId |
 | PaymentRefunded | projector | paymentId |
 | StockCommitted | projector | reservationId |
@@ -369,6 +404,7 @@ Commands and replies carry a smaller envelope: `messageId`, `schemaVersion`, `ty
 | Job | Queue | Producer | Consumer | Data |
 |---|---|---|---|---|
 | payment-deadline | `payment-deadline` (delay 30s, `jobId = deadline-{orderId}` (BullMQ rejects `:` in ids)) | order-service relay (`schedule` destination) | order-service | orderId |
+| reservation-deadline | `reservation-deadline` (delay 60s, `jobId = reservation-deadline-{orderId}`) | order-service relay (`schedule` destination) | order-service | orderId |
 | send-email | `send-email` (`jobId = eventId`) | notification-service | notification-service | to, template, orderId, params (the facts the template fills in) |
 
 ## 6. Retry and DLQ policy
@@ -381,7 +417,7 @@ Delays are env-configurable. Demo defaults are short; production-style values ar
 | `payment.commands` | same | same | same | same |
 | `order.replies` | same | same | same | same |
 | BullMQ `send-email` | 5 | exponential from `EMAIL_BACKOFF_MS` (default 1s), jitter 0.5 | attempts exhausted, or a job that cannot be read (`UnrecoverableError`, no retry); stays in the failed set | ops-api `job.retry()`; counts toward the cap of 5 |
-| BullMQ `payment-deadline` | 3 | exponential from 1s | attempts exhausted, or a job that cannot be read (`UnrecoverableError`, no retry) | `job.retry()` |
+| BullMQ `reservation-deadline`, `payment-deadline` | 3 | exponential from 1s | attempts exhausted, or a job that cannot be read (`UnrecoverableError`, no retry) | `job.retry()` |
 
 Headers added when a message is dead-lettered: `x-failure-reason`, `x-failed-at`, `x-failed-service`, `x-original-queue`, and `x-attempt` (the attempt count). `x-attempt` is the number of failures so far (1 for a message that fails for good on its first delivery, 4 after three retries); the broker's `x-death` is not relied on.
 
@@ -405,7 +441,7 @@ Order-service outbox: one table, `destination` in (`stream`, `rabbit`, `schedule
 
 ```
 apps/
-  order-service/        (src/domain: aggregate, saga; eventstore.ts; app.ts; deadline.ts = deadline queue, publisher and worker)
+  order-service/        (src/domain: aggregate, saga; eventstore.ts; app.ts; deadline.ts = deadline queues, publishers and workers)
   payment-service/      (src/provider: PaymentProvider port + mock)
   inventory-service/
   notification-service/
@@ -423,7 +459,7 @@ infra/
   docker-compose.yml    infra by default; `--profile apps` adds the services
   rabbitmq/             definitions
   postgres/             init SQL: databases and roles
-scripts/demo/           one script per scenario (decline, out-of-stock, timeout, cancel, mailpit-down, poison)
+scripts/demo/           one script per scenario (decline, out-of-stock, timeout, cancel, mailpit-down, inventory outage, poison)
 docs/
   design/  adr/
 CONTEXT.md
@@ -444,12 +480,12 @@ CONTEXT.md
 - inbox dedupe under duplicate delivery
 - projector against a real Stream: replay from `0`, duplicate, gap, rebuild
 - BullMQ `send-email` against Mailpit, including Mailpit down
-- payment deadline job fire and no-op cases
+- Payment and Reservation deadline jobs: fire, no-op, and races with a reply or a cancel; late payment and late reservation
 - ops-api list, replay (cap), discard
 
 **End-to-end (compose, driven over HTTP):** five scenarios only: happy path; payment decline; out of stock; timeout with late refund; cancel after paid (`e2e/`, `pnpm test:e2e`). Deterministic through `simulate` modes and seeded SKUs; cancel after paid also uses `COMMIT_DELAY_MS` on inventory-service, a demo lever that holds each commit so the order stays `Paid` for a moment instead of racing the cancel.
 
-Manual acceptance: the scripts in `scripts/demo/`.
+Manual acceptance: the scripts in `scripts/demo/`. CI runs them all; `inventory-outage.sh` is the only check in which the real inventory-service stops and comes back.
 
 ## 10. Implementation slices
 
@@ -476,7 +512,7 @@ Snapshots; event upcasting and schema versioning beyond the `schemaVersion` fiel
 1. **Single relay per service** is a throughput and availability limit; a second instance would break per-stream order.
 2. **Stream as replay source** depends on AOF and no trimming. Production would trim and rebuild from the event store.
 3. **Eventual consistency on reads:** a GET right after `POST` can 404. `?minVersion=` is the known improvement.
-4. **Stuck orders by design:** only payment has a deadline. A down inventory service leaves orders in `Placed` until replay. Generic step deadlines are an extension.
+4. **Reservation deadline trade-offs (ADR 0009):** time spent waiting in the queue counts, so a backlog in `inventory-service` longer than the deadline expires healthy orders. After an outage it reserves and then releases stock for orders that have already ended, and another order can be rejected as out of stock in that moment. Orders placed before the deadline was deployed have none. A `Paid` order whose commit fails still waits for a replay.
 5. **Release of committed stock** must be correct and idempotent in `inventory-service`; it is the least obvious compensation.
 6. **Dual write to Redis for the `schedule` destination** (deadline job) is outside the Postgres transaction; mitigated by an idempotent `jobId` and at-least-once relay.
 7. **Compensation ordering** (refund then release, one at a time) makes cancel slower than parallel compensation; chosen for the one-outstanding-command invariant.
@@ -485,7 +521,7 @@ Snapshots; event upcasting and schema versioning beyond the `schemaVersion` fiel
 10. **Process-manager decision must be pure and deterministic,** or at-least-once reply handling can double-emit commands; the version check and outbox dedupe are the safety net.
 
 **Open questions for review**
-1. ADR-0004 adds a third outbox destination, `schedule`, for the payment deadline job; you approved `stream` and `rabbit` only. Confirm, or move scheduling into the saga handler (non-atomic) instead.
+1. ADR-0004 adds a third outbox destination, `schedule`, for the deadline jobs; you approved `stream` and `rabbit` only. Confirm, or move scheduling into the saga handler (non-atomic) instead.
 2. Should a refund failure (DLQ) block `Cancelled`/`Expired` from being terminal? Current design: yes, the order stays transient until replayed.
 3. Should `flaky` fail a configurable number of times per order (default 2) or per service lifetime? Proposed: per order.
 4. Should `GET /orders` (list) be in the POC, or only by-id and timeline?

@@ -67,13 +67,16 @@ One command starts everything (Docker required): `pnpm up` builds the services a
 | `timeout-late-refund.sh` | the provider answers after the deadline: order `Expired`, late payment refunded |
 | `cancel-after-paid.sh` | cancel after payment: refund, then release of the committed stock |
 | `mail-provider-down.sh` | Mailpit stopped: the order still confirms, the email job ends as a dead letter, then an Operator replays it (stops and starts Mailpit with Docker Compose) |
+| `inventory-outage.sh` | inventory-service stopped: one order expires and one cancelled meanwhile ends `Cancelled`, each with an email; once it is back, the stock it reserves too late is released (stops and starts inventory-service with Docker Compose) |
 | `poison-message.sh` | an unreadable command goes straight to the DLQ; an Operator finds it in ops-api and discards it |
 
-`./scripts/demo/run-all.sh` runs them in turn (`--with-mail` adds the mail scenario). Two settings make the demo quick and the cancel easy; both are environment variables of `pnpm up`:
+`./scripts/demo/run-all.sh` runs them in turn (`--with-mail` adds the mail scenario, `--with-inventory` the inventory outage). These settings make the demo quick and the cancel easy; they are environment variables of `pnpm up`:
 
 ```bash
-PAYMENT_DEADLINE_MS=6000 TIMEOUT_REPLY_MS=12000 COMMIT_DELAY_MS=2000 pnpm up
+RESERVATION_DEADLINE_MS=15000 PAYMENT_DEADLINE_MS=6000 TIMEOUT_REPLY_MS=12000 COMMIT_DELAY_MS=2000 pnpm up
 ```
+
+Do not set `RESERVATION_DEADLINE_MS` much shorter: inventory-service handles one command at a time and `COMMIT_DELAY_MS` holds each commit, so a healthy order could expire while it waits its turn. Where Docker needs `sudo`, tell the two scenarios that stop a container how, for example `INVENTORY_STOP='sudo docker compose -f infra/docker-compose.yml --profile apps stop inventory-service'` and `INVENTORY_START` likewise.
 
 `COMMIT_DELAY_MS` holds each stock commit for that long, so an order stays `Paid` for a moment (a demo lever, 0 by default); without it `cancel-after-paid.sh` still works most of the time but is a race, and exits 2 with a hint when the order confirmed first. The payment deadline must be shorter than the provider's late reply (`PAYMENT_DEADLINE_MS` < `TIMEOUT_REPLY_MS`), which is already so by default (30 and 45 seconds).
 
@@ -90,6 +93,8 @@ Inner loop: `pnpm infra:up` for infrastructure only, then run a service with `DA
 
 Order requests choose how the mock payment provider behaves with `simulate`: `success`, `decline`, or `flaky` (fails transiently `FLAKY_FAILURES` times, default 2, then succeeds through the retry tiers). A `decline` order releases its stock and ends as `PaymentFailed` (it shows `ReleasingStock` until the release is confirmed); `hang` never answers and `timeout` succeeds after `TIMEOUT_REPLY_MS` (default 45 seconds, payment-service). If a payment has not answered within `PAYMENT_DEADLINE_MS` (default 30 seconds, order-service) the order shows `Expiring`, its stock is released and it ends `Expired`; a `timeout` payment that succeeds afterwards is recorded as a late payment and refunded, and the order stays `Expired`. The flaky order confirms after the first two retry tiers, about 12 seconds at the default delays. `FLAKY_FAILURES` may not exceed the number of tiers, and the retries of a flaky charge must finish within `PAYMENT_DEADLINE_MS` (the default tiers allow 2 failures in 12 seconds; 3 would take 42 seconds and the order would expire). Inventory seeds `SKU-WIDGET` (100), `SKU-GADGET` (50), `SKU-RARE` (3) and `SKU-SOLDOUT` (0).
 
+If the stock reservation is not answered within `RESERVATION_DEADLINE_MS` (default 60 seconds from placement, order-service), for example because inventory-service is down, the order ends `Expired` at once, or `Cancelled` if it was cancelled meanwhile. Stock reserved after that is released and the order does not change. Time spent waiting in the queue counts, so a backlog longer than the deadline expires healthy orders; and just after an outage stock is held briefly for orders that have already ended. Orders placed before this was deployed have no such deadline.
+
 `POST :3001/orders/:id/cancel` (optional body `{"reason": "..."}`) cancels an order in `Placed`, `StockReserved` or `Paid`: it shows `Cancelling` while the reply it was waiting for lands and the compensations run one at a time (refund, then release, including committed stock), then `Cancelled`. A confirmed or otherwise finished order answers `409`; if the order keeps changing under the request, it answers `503` with `Retry-After` and records nothing.
 
 Dead letters: ops-api (3006, no database) is the operator's one API for the RabbitMQ `*.dlq` queues, the failed BullMQ jobs, and the Stream events a consumer cannot read (`orders.events.projector.dlq`, `orders.events.analytics.dlq`, `orders.events.notifications.dlq`). Every change needs the operator in `X-Operator-Id` and is recorded in the `ops.audit` stream.
@@ -102,7 +107,7 @@ curl -X DELETE -H 'X-Operator-Id: ada' localhost:3006/dead-letters/<queue>/<id> 
 curl localhost:3006/stats; curl localhost:3006/audit
 ```
 
-A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes.
+A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes. The release of a late reservation is the exception: its Order has already ended, and only the stock waits for the replay.
 
 An event a Stream consumer cannot read blocks only its Order in that consumer: projector-service serves it with `stale: true` and counts it in `GET :3002/admin/read-models`, and notification-service holds its emails back. Fix the code and replay it, and the Order catches up. Discarding it freezes the Order in a read model until a rebuild; notification-service carries on with the later events. `ops-flow.sh` leaves one such event in the local Stream on each run, and it comes back as a Dead letter after a rebuild (`docker compose down -v` clears it, with all other local data).
 

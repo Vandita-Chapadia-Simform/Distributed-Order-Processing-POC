@@ -50,6 +50,6 @@ jobs:
       - run: ./api-tests/ops-flow.sh
       - run: ./api-tests/rebuild-flow.sh
       - run: pnpm test:e2e
-      - run: ./scripts/demo/run-all.sh --with-mail
+      - run: ./scripts/demo/run-all.sh --with-mail --with-inventory
       - if: failure()
         run: docker compose -f infra/docker-compose.yml --profile apps logs

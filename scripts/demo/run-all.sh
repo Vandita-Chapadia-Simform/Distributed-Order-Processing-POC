@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# Run every scenario in turn. mail-provider-down stops Mailpit, so it runs only with --with-mail.
-# Run: ./scripts/demo/run-all.sh [--with-mail]
+# Run every scenario in turn. mail-provider-down stops Mailpit and inventory-outage stops inventory-service, so each runs
+# only with its flag.
+# Run: ./scripts/demo/run-all.sh [--with-mail] [--with-inventory]
+set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 scenarios=(decline out-of-stock timeout-late-refund cancel-after-paid poison-message)
-[ "${1:-}" = "--with-mail" ] && scenarios+=(mail-provider-down)
+for arg in "$@"; do
+  case "$arg" in
+    --with-mail) scenarios+=(mail-provider-down) ;;
+    --with-inventory) scenarios+=(inventory-outage) ;;
+    *) echo "unknown option: $arg (use --with-mail, --with-inventory)"; exit 1 ;;
+  esac
+done
 failed=(); skipped=()
 for s in "${scenarios[@]}"; do
   printf '\n############ %s ############\n' "$s"
