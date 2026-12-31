@@ -3,7 +3,7 @@ import { clearDeadLetters, entryInfo, execAll, type DeadLetters } from './dead-l
 import { UnreadableEvent } from './events';
 
 export { countDeadLetters, deadLetterStoreName, findDeadLetter, listDeadLetters, openDeadLetters, requestDiscard, requestReplay, type DeadLetters, type GroupRef, type StreamDeadLetter } from './dead-letters';
-export { readEvent, readPayload, UnreadableEvent } from './events';
+export { readEvent, readPayload, readTyped, UnreadableEvent } from './events';
 
 export interface StreamEvent {
   eventId: string;
@@ -97,12 +97,13 @@ export interface Progress {
 async function nextRequest<E>(deadLetters: DeadLetters, { handler, signal, progress, onError }: Pick<ConsumeOptions<E>, 'handler' | 'signal' | 'progress' | 'onError'>): Promise<boolean> {
   const replay = await deadLetters.nextRequest();
   if (!replay) return false;
-  if (replay.action === 'discard') {
+  if (replay.action === 'discard' && !deadLetters.skipsDiscarded) {
     await deadLetters.discarded(replay.letter);
     return true;
   }
   progress?.started(replay.letter.id);
-  for (const id of replay.entryIds) {
+  // A Discard that skips handles only what waited behind the entry given up.
+  for (const id of replay.action === 'discard' ? replay.entryIds.slice(1) : replay.entryIds) {
     if (signal?.aborted) return false;
     try {
       const entry = await deadLetters.read(id);

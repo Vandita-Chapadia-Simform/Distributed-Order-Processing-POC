@@ -92,7 +92,7 @@ Order requests choose how the mock payment provider behaves with `simulate`: `su
 
 `POST :3001/orders/:id/cancel` (optional body `{"reason": "..."}`) cancels an order in `Placed`, `StockReserved` or `Paid`: it shows `Cancelling` while the reply it was waiting for lands and the compensations run one at a time (refund, then release, including committed stock), then `Cancelled`. A confirmed or otherwise finished order answers `409`; if the order keeps changing under the request, it answers `503` with `Retry-After` and records nothing.
 
-Dead letters: ops-api (3006, no database) is the operator's one API for the RabbitMQ `*.dlq` queues and the failed BullMQ jobs. Every change needs the operator in `X-Operator-Id` and is recorded in the `ops.audit` stream.
+Dead letters: ops-api (3006, no database) is the operator's one API for the RabbitMQ `*.dlq` queues, the failed BullMQ jobs, and the Stream events a consumer cannot read (`orders.events.projector.dlq`, `orders.events.analytics.dlq`, `orders.events.notifications.dlq`). Every change needs the operator in `X-Operator-Id` and is recorded in the `ops.audit` stream.
 
 ```bash
 curl localhost:3006/dead-letters                                   # id, routing key, attempts, reason, payload (?queue=<dlq or job queue>)
@@ -103,6 +103,8 @@ curl localhost:3006/stats; curl localhost:3006/audit
 ```
 
 A message or job is replayed at most 5 times (409 after that). A dead-lettered `ReleaseStock` or `RefundPayment` leaves its Order in a transient state; fix the cause, replay it, and the saga finishes.
+
+An event a Stream consumer cannot read blocks only its Order in that consumer: projector-service serves it with `stale: true` and counts it in `GET :3002/admin/read-models`, and notification-service holds its emails back. Fix the code and replay it, and the Order catches up. Discarding it freezes the Order in a read model until a rebuild; notification-service carries on with the later events. `ops-flow.sh` leaves one such event in the local Stream on each run, and it comes back as a Dead letter after a rebuild (`docker compose down -v` clears it, with all other local data).
 
 Emails: when an order ends (`OrderConfirmed`, `OrderRejected`, `PaymentFailed`, `OrderExpired`, `OrderCancelled`) notification-service queues a BullMQ `send-email` job (job id = the event id, so a redelivered event adds at most one job and one email; a crash between sending and recording it can still resend) and a worker sends it over SMTP to Mailpit, UI at localhost:8025. The POC keeps no addresses: the recipient is the `X-Customer-Id` turned into `<customer>@customers.example.test`. Sending never affects the order. If the provider is down, a job is tried 5 times with exponential backoff (first delay `EMAIL_BACKOFF_MS`, default 1 second) and jitter, then stays in BullMQ's failed set; `docker compose -f infra/docker-compose.yml stop mailpit` to see it, `start mailpit` and retry the failed job (`POST localhost:3006/dead-letters/send-email/<job id>/replay` with an `X-Operator-Id` header, see Dead letters above) to deliver the email.
 
